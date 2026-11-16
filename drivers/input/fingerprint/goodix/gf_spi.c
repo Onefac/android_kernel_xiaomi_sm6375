@@ -46,7 +46,7 @@
 #include <linux/cpufreq.h>
 #include <linux/pm_wakeup.h>
 #include <drm/drm_bridge.h>
-#ifndef GOODIX_DRM_INTERFACE_WA
+#if defined(CONFIG_WT_QGKI) && !defined(GOODIX_DRM_INTERFACE_WA)
 #include <drm/drm_notifier.h>
 #endif
 #include "platform.h"
