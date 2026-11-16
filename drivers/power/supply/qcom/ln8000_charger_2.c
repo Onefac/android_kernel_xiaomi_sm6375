@@ -1948,14 +1948,12 @@ static int ln8000_probe(struct i2c_client *client, const struct i2c_device_id *i
 
         info->dev_role = ln8000_get_dev_role(client);
         if (IS_ERR_VALUE((unsigned long)info->dev_role)) {
-                kfree(info);
                 return -EINVAL;
         }
 
         info->pdata = devm_kzalloc(&client->dev, sizeof(struct ln8000_platform_data), GFP_KERNEL);
         if (info->pdata == NULL) {
                 ln_err("fail to alloc devm for ln8000_platform_data\n");
-                kfree(info);
                 return -ENOMEM;
         }
         info->dev = &client->dev;
@@ -2047,8 +2045,6 @@ err_cleanup:
         mutex_destroy(&info->i2c_lock);
         mutex_destroy(&info->irq_lock);
 err_devmem:
-        kfree(info->pdata);
-        kfree(info);
 
         return ret;
 }
@@ -2080,8 +2076,6 @@ static void ln8000_remove(struct i2c_client *client)
         mutex_destroy(&info->i2c_lock);
         mutex_destroy(&info->irq_lock);
 
-        kfree(info->pdata);
-        kfree(info);
 }
 
 static void ln8000_shutdown(struct i2c_client *client)
