@@ -14,7 +14,6 @@
 #include <linux/version.h>
 #include <linux/workqueue.h>
 #include <linux/power_supply.h>
-#include <../../../usb/typec/tcpc/inc/tcpm.h>
 
 #define IIO_SECOND_CHANNEL_OFFSET 15
 enum pm_state {
@@ -130,9 +129,7 @@ struct cp_device {
 
 #define PM_STATE_LOG_MAX    32
 struct usbpd_pm {
-    struct tcpc_device *tcpc;
-    struct notifier_block tcp_nb;
-    struct charger_device *sw_chg;
+    struct power_supply *pps_psy;
 
     enum pm_state state;
     struct cp_device cp;
@@ -163,8 +160,6 @@ struct usbpd_pm {
     int	adapter_ptf;
 
     struct delayed_work pm_work;
-    struct delayed_work tcp_work;
-    struct delayed_work pd_work;
 
     struct notifier_block nb;
 
@@ -172,7 +167,6 @@ struct usbpd_pm {
     struct work_struct usb_psy_change_work;
     spinlock_t psy_change_lock;
 
-    struct power_supply *usb_psy;
 	struct power_supply *sw_psy;
 
 	int pps_temp_flag;
@@ -182,7 +176,6 @@ struct usbpd_pm {
 	struct iio_channel	**cp_sec_iio;
 	struct iio_channel	**bms_iio;
 	struct iio_channel	**main_iio;
-	struct iio_channel	**apdo_iio;
 	struct platform_device *pdev;
 	struct device *dev;
 	int shutdown_flag;
