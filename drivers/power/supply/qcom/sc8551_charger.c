@@ -429,6 +429,12 @@ static int sc8551_enable_wdt(struct sc8551 *sc, bool enable)
 }
 //EXPORT_SYMBOL_GPL(sc8551_enable_wdt);
 
+static int sc8551_set_wdt_timeout(struct sc8551 *sc, u8 timeout)
+{
+	return sc8551_update_bits(sc, SC8551_REG_0B, SC8551_WATCHDOG_MASK,
+				  timeout << SC8551_WATCHDOG_SHIFT);
+}
+
 /*static int sc8551_set_wdt(struct sc8551 *sc, int ms)
 {
 	int ret;
@@ -1660,7 +1666,17 @@ static int sc_iio_write_raw(struct iio_dev *indio_dev,
 
 	switch (chan->channel) {
 	case PSY_IIO_CHARGING_ENABLED:
+		/*
+		 * Arm the watchdog while switching so the pump stops by
+		 * itself if the policy stops talking to it.
+		 */
+		if (val1) {
+			sc8551_set_wdt_timeout(sc, SC8551_WATCHDOG_5S);
+			sc8551_enable_wdt(sc, true);
+		}
 		sc8551_enable_charge(sc, val1);
+		if (!val1)
+			sc8551_enable_wdt(sc, false);
 		sc8551_check_charge_enabled(sc, &sc->charge_enabled);
 		sc_info("POWER_SUPPLY_PROP_CHARGING_ENABLED: %s\n",
 				val1 ? "enable" : "disable");
@@ -1698,6 +1714,9 @@ static int sc_iio_read_raw(struct iio_dev *indio_dev,
 	switch (chan->channel) {
 	case PSY_IIO_CHARGING_ENABLED:
 		sc8551_check_charge_enabled(sc, &sc->charge_enabled);
+		/* Kick the watchdog on every poll from the policy */
+		if (sc->charge_enabled)
+			sc8551_set_wdt_timeout(sc, SC8551_WATCHDOG_5S);
 		*val1 = sc->charge_enabled;
 		break;
 	case PSY_IIO_STATUS:
