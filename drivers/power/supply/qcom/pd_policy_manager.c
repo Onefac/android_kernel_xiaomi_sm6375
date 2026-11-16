@@ -10,6 +10,7 @@
 #include <linux/workqueue.h>
 #include <linux/usb/usbpd.h>
 #include <linux/platform_device.h>
+#include <linux/of.h>
 #include <linux/iio/iio.h>
 #include <dt-bindings/iio/qti_power_supply_iio.h>
 #include <linux/iio/consumer.h>
@@ -816,33 +817,33 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 
 	ret = usbpd_get_iio_channel(pdpm, CP_MASTER,
 		 CHARGE_PUMP_SC_BUS_TEMPERATURE, &val1);
-    if (!ret)
-        pdpm->cp.bus_temp = val1;
+	if (!ret)
+		pdpm->cp.bus_temp = val1;
 
 	ret = usbpd_get_iio_channel(pdpm, CP_MASTER,
 		 CHARGE_PUMP_SC_BATTERY_TEMPERATURE, &val1);
-    if (!ret)
-        pdpm->cp.bat_temp = val1;
+	if (!ret)
+		pdpm->cp.bat_temp = val1;
 
 	ret = usbpd_get_iio_channel(pdpm, CP_MASTER,
 		 CHARGE_PUMP_SC_DIE_TEMPERATURE, &val1);
-    if (!ret)
-        pdpm->cp.die_temp = val1;
+	if (!ret)
+		pdpm->cp.die_temp = val1;
 
 	ret = usbpd_get_iio_channel(pdpm, CP_MASTER,
 		 CHARGE_PUMP_SC_BATTERY_PRESENT, &val1);
-    if (!ret)
-        pdpm->cp.batt_pres = val1;
+	if (!ret)
+		pdpm->cp.batt_pres = val1;
 
 	ret = usbpd_get_iio_channel(pdpm, CP_MASTER,
 		 CHARGE_PUMP_SC_VBUS_PRESENT, &val1);
-    if (!ret)
-        pdpm->cp.vbus_pres = val1;
+	if (!ret)
+		pdpm->cp.vbus_pres = val1;
 
 	ret = usbpd_get_iio_channel(pdpm, CP_MASTER,
 		 CHARGE_PUMP_CHARGING_ENABLED, &val1);
-    if (!ret)
-        pdpm->cp.charge_enabled = val1;
+	if (!ret)
+		pdpm->cp.charge_enabled = val1;
 
 	ret = usbpd_get_iio_channel(pdpm, CP_MASTER,
 		 CHARGE_PUMP_SC_ALARM_STATUS, &val1);
@@ -882,8 +883,8 @@ static void usbpd_pm_update_cp_sec_status(struct usbpd_pm *pdpm)
 
 	ret = usbpd_get_iio_channel(pdpm, CP_SLAVE,
 		CHARGE_PUMP_CHARGING_ENABLED, &val1);
-    if (!ret)
-        pdpm->cp_sec.charge_enabled = val1;
+	if (!ret)
+		pdpm->cp_sec.charge_enabled = val1;
 	if(pdpm->isln8000flg) {
 		ret = usbpd_get_iio_channel(pdpm, CP_SLAVE,
 			 CHARGE_PUMP_SC_ALARM_STATUS, &val1);
@@ -928,8 +929,8 @@ static int usbpd_pm_check_cp_enabled(struct usbpd_pm *pdpm)
 
 	ret = usbpd_get_iio_channel(pdpm, CP_MASTER,
 			CHARGE_PUMP_CHARGING_ENABLED, &val1);
-    if (!ret)
-        pdpm->cp.charge_enabled = !!val1;
+	if (!ret)
+		pdpm->cp.charge_enabled = !!val1;
 
     return ret;
 }
@@ -940,8 +941,8 @@ static int usbpd_pm_check_cp_sec_enabled(struct usbpd_pm *pdpm)
 
 	ret = usbpd_get_iio_channel(pdpm, CP_SLAVE,
 			CHARGE_PUMP_CHARGING_ENABLED, &val1);
-    if (!ret)
-        pdpm->cp_sec.charge_enabled = !!val1;
+	if (!ret)
+		pdpm->cp_sec.charge_enabled = !!val1;
 
     return ret;
 }
@@ -982,25 +983,25 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_BATTERY_VOLTAGE, &val);
-    if (!ret)
-        pdpm->cp.vbat_volt = val.intval;
+	if (!ret)
+		pdpm->cp.vbat_volt = val.intval;
 
   /*  ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_BATTERY_CURRENT, &val);
-    if (!ret)
-        pdpm->cp.ibat_curr_cp = val.intval;
+	if (!ret)
+		pdpm->cp.ibat_curr_cp = val.intval;
 
     pdpm->cp.ibat_curr = pdpm->cp.ibat_curr_cp ;//+ pdpm->cp.ibat_curr_sw; 
 */
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_BUS_VOLTAGE, &val);
-    if (!ret)
-        pdpm->cp.vbus_volt = val.intval; 
+	if (!ret)
+		pdpm->cp.vbus_volt = val.intval; 
 
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_BUS_CURRENT, &val);
-    if (!ret)
-        pdpm->cp.ibus_curr_cp = val.intval;
+	if (!ret)
+		pdpm->cp.ibus_curr_cp = val.intval;
    /* 
     if (pdpm->cp_sec_psy) {
         ret = power_supply_get_property(pdpm->cp_sec_psy,
@@ -1022,33 +1023,33 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_BUS_TEMPERATURE, &val);
-    if (!ret)
-        pdpm->cp.bus_temp = val.intval; 
+	if (!ret)
+		pdpm->cp.bus_temp = val.intval; 
 
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_BATTERY_TEMPERATURE, &val);
-    if (!ret)
-        pdpm->cp.bat_temp = val.intval; 
+	if (!ret)
+		pdpm->cp.bat_temp = val.intval; 
 
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_DIE_TEMPERATURE, &val);
-    if (!ret)
-        pdpm->cp.die_temp = val.intval; 
+	if (!ret)
+		pdpm->cp.die_temp = val.intval; 
 
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_BATTERY_PRESENT, &val);
-    if (!ret)
-        pdpm->cp.batt_pres = val.intval;
+	if (!ret)
+		pdpm->cp.batt_pres = val.intval;
 
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_VBUS_PRESENT, &val);
-    if (!ret)
-        pdpm->cp.vbus_pres = val.intval;
+	if (!ret)
+		pdpm->cp.vbus_pres = val.intval;
 
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_CHARGING_ENABLED, &val);
-    if (!ret)
-        pdpm->cp.charge_enabled = val.intval;
+	if (!ret)
+		pdpm->cp.charge_enabled = val.intval;
 
     ret = power_supply_get_property(pdpm->cp_psy,
             POWER_SUPPLY_PROP_SC_ALARM_STATUS, &val);
@@ -1091,13 +1092,13 @@ static void usbpd_pm_update_cp_sec_status(struct usbpd_pm *pdpm)
 
     ret = power_supply_get_property(pdpm->cp_sec_psy,
 			POWER_SUPPLY_PROP_SC_BUS_CURRENT, &val);
-    if (!ret)
-        pdpm->cp_sec.ibus_curr = val.intval;
+	if (!ret)
+		pdpm->cp_sec.ibus_curr = val.intval;
 
     ret = power_supply_get_property(pdpm->cp_sec_psy,
 			POWER_SUPPLY_PROP_CHARGING_ENABLED, &val);
-    if (!ret)
-        pdpm->cp_sec.charge_enabled = val.intval;
+	if (!ret)
+		pdpm->cp_sec.charge_enabled = val.intval;
 }
 
 static int usbpd_pm_enable_cp(struct usbpd_pm *pdpm, bool enable)
@@ -1146,8 +1147,8 @@ static int usbpd_pm_check_cp_enabled(struct usbpd_pm *pdpm)
 
     ret = power_supply_get_property(pdpm->cp_psy, 
             POWER_SUPPLY_PROP_CHARGING_ENABLED, &val);
-    if (!ret)
-        pdpm->cp.charge_enabled = !!val.intval;
+	if (!ret)
+		pdpm->cp.charge_enabled = !!val.intval;
 
     return ret;
 }
@@ -1164,8 +1165,8 @@ static int usbpd_pm_check_cp_sec_enabled(struct usbpd_pm *pdpm)
 
     ret = power_supply_get_property(pdpm->cp_sec_psy,
 			POWER_SUPPLY_PROP_CHARGING_ENABLED, &val);
-    if (!ret)
-        pdpm->cp_sec.charge_enabled = !!val.intval;
+	if (!ret)
+		pdpm->cp_sec.charge_enabled = !!val.intval;
 
     return ret;
 }
@@ -1250,8 +1251,8 @@ static int usbpd_update_ibat_curr(struct usbpd_pm *pdpm)
 
 	ret = usbpd_get_iio_channel(pdpm, BMS,
 		 BMS_VOLTAGE_NOW, &val1);
-    if (!ret)
-        pdpm->cp.vbat_volt = (int)(val1/1000);
+	if (!ret)
+		pdpm->cp.vbat_volt = (int)(val1/1000);
 
     ret = usbpd_get_iio_channel(pdpm, BMS,
 		 BMS_CYCLE_COUNT, &val1);
@@ -1272,13 +1273,13 @@ static int usbpd_update_ibat_curr(struct usbpd_pm *pdpm)
 
     ret = power_supply_get_property(pdpm->bms_psy, 
             POWER_SUPPLY_PROP_CURRENT_NOW, &val);
-    if (!ret)
-        pdpm->cp.ibat_curr = -(int)(val.intval/1000);
+	if (!ret)
+		pdpm->cp.ibat_curr = -(int)(val.intval/1000);
 
     ret = power_supply_get_property(pdpm->bms_psy, 
             POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
-    if (!ret)
-        pdpm->cp.vbat_volt = (int)(val.intval/1000);
+	if (!ret)
+		pdpm->cp.vbat_volt = (int)(val.intval/1000);
 
     return ret;
 #endif
@@ -1404,8 +1405,8 @@ static int usbpd_update_apdo_data(struct usbpd_pm *pdpm)
 
 	ret = usbpd_get_iio_channel(pdpm, APDO,
 		 APDO_MAX_CURR, &val1);
-    if (!ret)
-        pdpm->apdo_max_curr = val1;
+	if (!ret)
+		pdpm->apdo_max_curr = val1;
 
 	return ret;
 #else
@@ -1987,8 +1988,8 @@ static void cp_psy_change_work(struct work_struct *work)
         return;
 
     ret = power_supply_get_property(pdpm->cp_psy, POWER_SUPPLY_PROP_TI_VBUS_PRESENT, &val);
-    if (!ret)
-        pdpm->cp.vbus_pres = val.intval;
+	if (!ret)
+		pdpm->cp.vbus_pres = val.intval;
 
     if (!ac_pres && pdpm->cp.vbus_pres)
         schedule_delayed_work(&pdpm->pm_work, 0);
