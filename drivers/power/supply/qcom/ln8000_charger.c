@@ -42,7 +42,9 @@
 #include <linux/iio/consumer.h>
 #include "ln8000_reg.h"
 #include "ln8000_iio.h"
+#ifdef CONFIG_WT_QGKI
 #include <linux/hardware_info.h>
+#endif
 
 static const char *ln8000_dev_name[] = {
         "ln8000-standalone",
@@ -1192,8 +1194,8 @@ static int ln_iio_read_raw(struct iio_dev *indio_dev,
 	return IIO_VAL_INT;
 }
 
-static int ln_iio_of_xlate(struct iio_dev *indio_dev,
-				const struct of_phandle_args *iiospec)
+static int ln_iio_fwnode_xlate(struct iio_dev *indio_dev,
+				const struct fwnode_reference_args *iiospec)
 {
 	struct ln8000_info *chip = iio_priv(indio_dev);
 	struct iio_chan_spec *iio_chan = chip->iio_chan;
@@ -1210,7 +1212,7 @@ static int ln_iio_of_xlate(struct iio_dev *indio_dev,
 static const struct iio_info ln_iio_info = {
 	.read_raw	= ln_iio_read_raw,
 	.write_raw	= ln_iio_write_raw,
-	.of_xlate	= ln_iio_of_xlate,
+	.fwnode_xlate	= ln_iio_fwnode_xlate,
 };
 
 static int ln_init_iio_psy(struct ln8000_info *chip)
@@ -1641,11 +1643,7 @@ static int ln8000_create_debugfs_entries(struct ln8000_info *info)
                 ln_err("unable to create debug dir\n");
                 return -ENOENT;
         } else {
-                ent = debugfs_create_x32("address", S_IFREG | S_IWUSR | S_IRUGO, info->debug_root, &(info->debug_address));
-                if (!ent) {
-                        ln_err("unable to create address debug file\n");
-                        return -ENOENT;
-                }
+                debugfs_create_x32("address", S_IFREG | S_IWUSR | S_IRUGO, info->debug_root, &(info->debug_address));
                 ent = debugfs_create_file("data", S_IFREG | S_IWUSR | S_IRUGO, info->debug_root, info, &register_debug_ops);
                 if (!ent) {
                         ln_err("unable to create data debug file\n");
@@ -1834,7 +1832,7 @@ static int ln8000_get_dev_role(struct i2c_client *client)
 
         dev_info(&client->dev,"%s: matched to %s\n", __func__, of_id->compatible);
 
-        return (int)of_id->data;
+        return (int)(uintptr_t)of_id->data;
 }
 
 static int ln8000_parse_dt(struct ln8000_info *info)
@@ -2055,7 +2053,7 @@ err_devmem:
         return ret;
 }
 
-static int ln8000_remove(struct i2c_client *client)
+static void ln8000_remove(struct i2c_client *client)
 {
         struct ln8000_info *info = i2c_get_clientdata(client);
 
@@ -2084,8 +2082,6 @@ static int ln8000_remove(struct i2c_client *client)
 
         kfree(info->pdata);
         kfree(info);
-
-        return 0;
 }
 
 static void ln8000_shutdown(struct i2c_client *client)
