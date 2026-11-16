@@ -168,21 +168,20 @@ struct usbpd_pm {
     spinlock_t psy_change_lock;
 
 	struct power_supply *sw_psy;
+	struct power_supply *bms_psy;
+	int therm_curr;
 
 	int pps_temp_flag;
 	int voltage_max;
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
 	struct iio_channel	**cp_iio;
 	struct iio_channel	**cp_sec_iio;
-	struct iio_channel	**bms_iio;
-	struct iio_channel	**main_iio;
 	struct platform_device *pdev;
 	struct device *dev;
 	int shutdown_flag;
 #else
     struct power_supply *cp_psy;
     struct power_supply *cp_sec_psy;
-	struct power_supply *bms_psy;
 #endif
 	bool isln8000flg;
 };

@@ -39,7 +39,6 @@
 
 #define PM_WORK_RUN_INTERVAL        1000
 
-extern int pps_change_to_stop(void);
 enum {
     PM_ALGO_RET_OK,
     PM_ALGO_RET_THERM_FAULT,
@@ -74,8 +73,6 @@ static int ibus_lmt_change_timer;
 enum cp_iio_type {
 	CP_MASTER,
 	CP_SLAVE,
-	BMS,
-	MAIN,
 };
 
 enum cp_iio_channels {
@@ -177,38 +174,6 @@ static const char * const cp_sec_iio_chan_name[] = {
 	[CHARGE_PUMP_LN_VBUS_ERROR_STATUS] = "ln_vbus_error_status_slave",
 };
 
-enum bms_iio_channels {
-	BMS_VOLTAGE_NOW,
-	BMS_CURRENT_NOW,
-	BMS_TEMP_NOW,
-	BMS_CYCLE_COUNT,
-	BMS_THERM_CURR,
-};
-
-static const char * const bms_iio_chan_name[] = {
-	[BMS_VOLTAGE_NOW] = "voltage_now",
-	[BMS_CURRENT_NOW] = "current_now",
-	[BMS_TEMP_NOW] = "temp",
-	[BMS_CYCLE_COUNT] = "cycle_count",
-	[BMS_THERM_CURR] = "therm_curr",
-};
-
-enum main_iio_channels {
-	MAIN_CHAGER_HZ,
-	MAIN_INPUT_CURRENT_SETTLED,
-	MAIN_CHAGER_CURRENT,
-	MAIN_CHARGER_ENABLED,
-	MAIN_ENBALE_CHAGER_TERM,
-};
-
-static const char * const main_iio_chan_name[] = {
-	[MAIN_CHAGER_HZ] = "main_chager_hz",
-	[MAIN_INPUT_CURRENT_SETTLED] = "main_input_current_settled",
-	[MAIN_CHAGER_CURRENT] = "main_charge_current",
-	[MAIN_CHARGER_ENABLED] = "charger_enable",
-	[MAIN_ENBALE_CHAGER_TERM] = "enable_charger_term",
-};
-
 static bool is_cp_chan_valid(struct usbpd_pm *chip,
 		enum cp_iio_channels chan)
 {
@@ -257,54 +222,6 @@ static bool is_cp_psy_chan_valid(struct usbpd_pm *chip,
 	return true;
 }
 
-static bool is_bms_chan_valid(struct usbpd_pm *chip,
-		enum bms_iio_channels chan)
-{
-	int rc;
-
-	if (IS_ERR(chip->bms_iio[chan]))
-		return false;
-
-	if (!chip->bms_iio[chan]) {
-		chip->bms_iio[chan] = iio_channel_get(chip->dev,
-					bms_iio_chan_name[chan]);
-		if (IS_ERR(chip->bms_iio[chan])) {
-			rc = PTR_ERR(chip->bms_iio[chan]);
-			if (rc == -EPROBE_DEFER)
-				chip->bms_iio[chan] = NULL;
-			pr_err("Failed to get IIO channel %s, rc=%d\n",
-				bms_iio_chan_name[chan], rc);
-			return false;
-		}
-	}
-
-	return true;
-}
-
-static bool is_main_chan_valid(struct usbpd_pm *chip,
-		enum main_iio_channels chan)
-{
-	int rc;
-
-	if (IS_ERR(chip->main_iio[chan]))
-		return false;
-
-	if (!chip->main_iio[chan]) {
-		chip->main_iio[chan] = iio_channel_get(chip->dev,
-					main_iio_chan_name[chan]);
-		if (IS_ERR(chip->main_iio[chan])) {
-			rc = PTR_ERR(chip->bms_iio[chan]);
-			if (rc == -EPROBE_DEFER)
-				chip->main_iio[chan] = NULL;
-			pr_err("Failed to get IIO channel %s, rc=%d\n",
-				main_iio_chan_name[chan], rc);
-			return false;
-		}
-	}
-
-	return true;
-}
-
 int usbpd_get_iio_channel(struct usbpd_pm *chg,
 			enum cp_iio_type type, int channel, int *val)
 {
@@ -336,16 +253,6 @@ int usbpd_get_iio_channel(struct usbpd_pm *chg,
 				return -ENODEV;
 			iio_chan_list = chg->cp_sec_iio[channel + IIO_SECOND_CHANNEL_OFFSET];
 		}
-		break;
-	case BMS:
-		if (!is_bms_chan_valid(chg, channel))
-			return -ENODEV;
-		iio_chan_list = chg->bms_iio[channel];
-		break;
-	case MAIN:
-		if (!is_main_chan_valid(chg, channel))
-			return -ENODEV;
-		iio_chan_list = chg->main_iio[channel];
 		break;
 	default:
 		pr_err_ratelimited("iio_type %d is not supported\n", type);
@@ -388,16 +295,6 @@ int usbpd_set_iio_channel(struct usbpd_pm *chg,
 				return -ENODEV;
 			iio_chan_list = chg->cp_sec_iio[channel + IIO_SECOND_CHANNEL_OFFSET];
 		}
-		break;
-	case BMS:
-		if (!is_bms_chan_valid(chg, channel))
-			return -ENODEV;
-		iio_chan_list = chg->bms_iio[channel];
-		break;
-	case MAIN:
-		if (!is_main_chan_valid(chg, channel))
-			return -ENODEV;
-		iio_chan_list = chg->main_iio[channel];
 		break;
 	default:
 		pr_err_ratelimited("iio_type %d is not supported\n", type);
@@ -600,73 +497,70 @@ static void usbpd_update_pps_state(struct usbpd_pm *pdpm)
 }
 
 /************************wt API***************************/
-/*
- * Set AICR & ICHG of switching charger
- *
- * @aicr: setting of AICR
- * @ichg: setting of ICHG
- */
-static int usbpd_pm_set_swchg_cap(struct usbpd_pm *pdpm, u32 aicr)
+static struct power_supply *usbpd_get_psy(struct usbpd_pm *pdpm,
+					  struct power_supply **psy,
+					  const char *prop)
 {
-	int ret;
-	u32 ichg;
+	struct power_supply *p;
 
-	ret = usbpd_set_iio_channel(pdpm, MAIN, MAIN_INPUT_CURRENT_SETTLED, aicr);
-	if (ret < 0) {
-		pr_err("set aicr fail(%d)\n", ret);
-		return ret;
+	if (!*psy) {
+		p = power_supply_get_by_phandle(pdpm->dev->of_node, prop);
+		if (IS_ERR_OR_NULL(p))
+			pr_err("%s power supply not found\n", prop);
+		else
+			*psy = p;
 	}
 
-	//set ichg
-	/* 90% charging efficiency */
-	ichg = (90 * pdpm->cp.vbus_volt * aicr / 100) / pdpm->cp.vbat_volt;
-	ret = usbpd_set_iio_channel(pdpm, MAIN, MAIN_CHAGER_CURRENT, ichg);
-	if (ret < 0) {
-		pr_err("set_ichg fail(%d)\n", ret);
-		return ret;
-	}
-
-	pr_info("AICR = %dmA, ICHG = %dmA\n", aicr, ichg);
-	return 0;
+	return *psy;
 }
 
-/*
- * Enable charging of switching charger
- * For divide by two algorithm, according to swchg_ichg to decide enable or not
- *
- * @en: enable/disable
- */
+static int usbpd_get_psy_prop(struct usbpd_pm *pdpm, struct power_supply **psy,
+			      const char *prop, enum power_supply_property psp,
+			      int *val)
+{
+	union power_supply_propval pval = {0,};
+	int ret;
+
+	if (!usbpd_get_psy(pdpm, psy, prop))
+		return -ENODEV;
+
+	ret = power_supply_get_property(*psy, psp, &pval);
+	if (!ret)
+		*val = pval.intval;
+
+	return ret;
+}
+
+#define usbpd_get_bms_prop(pdpm, psp, val) \
+	usbpd_get_psy_prop(pdpm, &(pdpm)->bms_psy, "fuel-gauge", psp, val)
+#define usbpd_get_main_prop(pdpm, psp, val) \
+	usbpd_get_psy_prop(pdpm, &(pdpm)->sw_psy, "main-charger", psp, val)
+
+static int usbpd_set_main_prop(struct usbpd_pm *pdpm,
+			       enum power_supply_property psp, int val)
+{
+	union power_supply_propval pval = { .intval = val };
+
+	if (!usbpd_get_psy(pdpm, &pdpm->sw_psy, "main-charger"))
+		return -ENODEV;
+
+	return power_supply_set_property(pdpm->sw_psy, psp, &pval);
+}
+
 static int usbpd_pm_enable_sw(struct usbpd_pm *pdpm, bool en)
 {
-	//int ret;
-/*
-	int val;
-	val = !en;
-	ret = usbpd_set_iio_channel(pdpm, MAIN, MAIN_CHAGER_HZ, val);
+	int ret;
+
+	ret = usbpd_set_main_prop(pdpm, POWER_SUPPLY_PROP_ONLINE, en);
 	if (ret < 0) {
-		pr_err("disable hz fail(%d)\n", ret);
+		pr_err("%s hz fail(%d)\n", en ? "exit" : "enter", ret);
 		return ret;
 	}
-	val = en;
-	ret = usbpd_set_iio_channel(pdpm, MAIN, MAIN_CHARGER_ENABLED, val);
-	if (ret < 0) {
-		pr_err("en swchg fail(%d)\n", ret);
-		return ret;
-	}
-*/
-	if(!en) {
-		usbpd_set_iio_channel(pdpm, MAIN, MAIN_INPUT_CURRENT_SETTLED, 2000);
-		usbpd_set_iio_channel(pdpm, MAIN, MAIN_CHAGER_CURRENT, 100);
-	} else {
-		usbpd_set_iio_channel(pdpm, MAIN, MAIN_ENBALE_CHAGER_TERM, true);
-//		ret = usbpd_set_iio_channel(pdpm, MAIN, MAIN_CHAGER_HZ, true);
-//		msleep(300);
-//		ret = usbpd_set_iio_channel(pdpm, MAIN, MAIN_CHAGER_HZ, false);
-	}
+
 	pdpm->sw.charge_enabled = en;
 	pr_info("en = %d\n", en);
 
-    return 0;
+	return 0;
 }
 
 /*
@@ -1133,29 +1027,13 @@ static int usbpd_pm_enable_sw(struct usbpd_pm *pdpm, bool enable)
 
 static int usbpd_pm_check_sw_enabled(struct usbpd_pm *pdpm)
 {
-    int ret;
-    union power_supply_propval val = {0,};
+	int ret, online;
 
-    if (!pdpm->sw_psy) {
-        pdpm->sw_psy = power_supply_get_by_name("battery");
-        if (!pdpm->sw_psy) {
-            return -ENODEV;
-        }
-    }
+	ret = usbpd_get_main_prop(pdpm, POWER_SUPPLY_PROP_ONLINE, &online);
+	if (!ret)
+		pdpm->sw.charge_enabled = !!online;
 
-    ret = power_supply_get_property(pdpm->sw_psy,
-            POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, &val);
-    if (!ret)
-    {
-        if(val.intval == 100000) 
-	//		pdpm->sw.charge_enabled = false;
-            pr_err("usbpd_pm_check_sw_enabled : %d\n", val.intval);
-        else
-	//		pdpm->sw.charge_enabled = true;
-            pr_err("usbpd_pm_check_sw_enabled : %d\n", val.intval);
-    }
-
-    return ret;
+	return ret;
 }
 
 static void usbpd_pm_evaluate_src_caps(struct usbpd_pm *pdpm)
@@ -1178,48 +1056,21 @@ static void usbpd_pm_evaluate_src_caps(struct usbpd_pm *pdpm)
 
 static int usbpd_update_ibat_curr(struct usbpd_pm *pdpm)
 {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
 	int ret, val1;
 
-	ret = usbpd_get_iio_channel(pdpm, BMS,
-		 BMS_CURRENT_NOW, &val1);
+	ret = usbpd_get_bms_prop(pdpm, POWER_SUPPLY_PROP_CURRENT_NOW, &val1);
 	if (!ret)
-        pdpm->cp.ibat_curr = -(int)(val1/1000);
+		pdpm->cp.ibat_curr = val1 / 1000;
 
-	ret = usbpd_get_iio_channel(pdpm, BMS,
-		 BMS_VOLTAGE_NOW, &val1);
+	ret = usbpd_get_bms_prop(pdpm, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val1);
 	if (!ret)
-		pdpm->cp.vbat_volt = (int)(val1/1000);
+		pdpm->cp.vbat_volt = val1 / 1000;
 
-    ret = usbpd_get_iio_channel(pdpm, BMS,
-		 BMS_CYCLE_COUNT, &val1);
-    if (!ret)
-	 pdpm->cp.battery_cycle = val1;
+	ret = usbpd_get_bms_prop(pdpm, POWER_SUPPLY_PROP_CYCLE_COUNT, &val1);
+	if (!ret)
+		pdpm->cp.battery_cycle = val1;
 
 	return ret;
-#else
-    int ret;
-    union power_supply_propval val = {0,};
-
-    if (!pdpm->bms_psy) {
-        pdpm->bms_psy = power_supply_get_by_name("bms");
-        if (!pdpm->bms_psy) {
-            return -ENODEV;
-        }
-    }
-
-    ret = power_supply_get_property(pdpm->bms_psy, 
-            POWER_SUPPLY_PROP_CURRENT_NOW, &val);
-	if (!ret)
-		pdpm->cp.ibat_curr = -(int)(val.intval/1000);
-
-    ret = power_supply_get_property(pdpm->bms_psy, 
-            POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
-	if (!ret)
-		pdpm->cp.vbat_volt = (int)(val.intval/1000);
-
-    return ret;
-#endif
 }
 
 #define CHG_CUR_VOLT_NORMAL     4430
@@ -1271,8 +1122,8 @@ static int battery_sw_jeita(struct usbpd_pm *pdpm)
 	int therm_curr = 0;
 	int cycle_volt = 0;
 
-	usbpd_get_iio_channel(pdpm, BMS, BMS_TEMP_NOW, &bat_temp);
-	usbpd_get_iio_channel(pdpm, BMS, BMS_THERM_CURR,&therm_curr);
+	usbpd_get_bms_prop(pdpm, POWER_SUPPLY_PROP_TEMP, &bat_temp);
+	therm_curr = pdpm->therm_curr;
 
 	if (bat_temp >= CHG_BAT_TEMP_MIN && bat_temp < CHG_BAT_TEMP_MAX) {
 		pdpm->pps_temp_flag = true;
@@ -1534,30 +1385,15 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
     int therm_curr = 0;
     union power_supply_propval val = {0,};
 
-    usbpd_get_iio_channel(pdpm, BMS, BMS_THERM_CURR,&therm_curr);
-    usbpd_get_iio_channel(pdpm, BMS, BMS_TEMP_NOW, &bat_temp);
+    therm_curr = pdpm->therm_curr;
+    usbpd_get_bms_prop(pdpm, POWER_SUPPLY_PROP_TEMP, &bat_temp);
 	pdpm->cp.batt_temp = bat_temp;
-    if(pdpm->sw_psy) {
-        ret = power_supply_get_property(pdpm->sw_psy, POWER_SUPPLY_PROP_CAPACITY, &val);
-#ifdef WT_COMPILE_FACTORY_VERSION
-        if(val.intval >= 79 || pps_change_to_stop() || (therm_curr < 2000))
-            pdpm->pps_leave = true;
-        else
-            pdpm->pps_leave = false;
-#else
-        if(val.intval >= 98 || pps_change_to_stop() || (therm_curr < 2000))
-            pdpm->pps_leave = true;
-        else
-            pdpm->pps_leave = false;
-#endif
-		ret = power_supply_get_property(pdpm->sw_psy, POWER_SUPPLY_PROP_VOLTAGE_MAX, &val);
-		if(val.intval / 1000 > 4400)
-			pdpm->voltage_max = val.intval / 1000;
-		else
-			pdpm->voltage_max = 0;
-	} else {
-		pdpm->sw_psy = power_supply_get_by_name("battery");
-	}
+    ret = usbpd_get_bms_prop(pdpm, POWER_SUPPLY_PROP_CAPACITY, &val.intval);
+    if (ret || val.intval >= 98 || (therm_curr < 2000))
+        pdpm->pps_leave = true;
+    else
+        pdpm->pps_leave = false;
+    pdpm->voltage_max = 0;
 
     if(!pdpm->pps_leave) {
         pr_err(">>>>>>>>>>>state phase :%d, vbus_vol %d, vbat_vol %d  vout %d, volatge_max %d pdpm->apdo_max_curr %d\n",
@@ -1756,13 +1592,8 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
         }
 
         pr_err(">>>sw state %d   %d\n", stop_sw, pdpm->sw.charge_enabled);
-        if (stop_sw && pdpm->sw.charge_enabled) {
-            usbpd_pm_enable_sw(pdpm, false);
-            usbpd_pm_set_swchg_cap(pdpm, 3000);
-        } else if (!stop_sw && !pdpm->sw.charge_enabled) {
+        if (!pdpm->sw.charge_enabled)
             usbpd_pm_enable_sw(pdpm, true);
-            usbpd_pm_set_swchg_cap(pdpm, 3000);
-        }
 
         if (recover)
             usbpd_pm_move_state(pdpm, PD_PM_STATE_ENTRY);
@@ -2023,14 +1854,6 @@ static int  usbpd_iio_init(struct usbpd_pm *pdpm)
 		ARRAY_SIZE(cp_sec_iio_chan_name), sizeof(*pdpm->cp_sec_iio), GFP_KERNEL);
 	if (!pdpm->cp_iio)
 		return -ENOMEM;
-	pdpm->bms_iio = devm_kcalloc(pdpm->dev,
-		ARRAY_SIZE(bms_iio_chan_name), sizeof(*pdpm->bms_iio), GFP_KERNEL);
-	if (!pdpm->bms_iio)
-		return -ENOMEM;
-	pdpm->main_iio = devm_kcalloc(pdpm->dev,
-		ARRAY_SIZE(main_iio_chan_name), sizeof(*pdpm->main_iio), GFP_KERNEL);
-	if (!pdpm->main_iio)
-		return -ENOMEM;
 	pr_err("usbpd_iio_init end\n");
 	return 0;
 }
@@ -2092,6 +1915,10 @@ static int usbpd_pm_remove(struct platform_device *pdev)
 	cancel_delayed_work(&__pdpm->pm_work);
 	if (__pdpm->pps_psy)
 		power_supply_put(__pdpm->pps_psy);
+	if (__pdpm->sw_psy)
+		power_supply_put(__pdpm->sw_psy);
+	if (__pdpm->bms_psy)
+		power_supply_put(__pdpm->bms_psy);
 //	cancel_work_sync(&__pdpm->cp_psy_change_work);
 	cancel_work_sync(&__pdpm->usb_psy_change_work);
 	kfree(pdpm);
