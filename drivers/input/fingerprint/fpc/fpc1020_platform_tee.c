@@ -40,7 +40,9 @@
 
 #include <drm/drm_bridge.h>
 //#include <drm/drm_notifier_odm.h>
+#if defined(CONFIG_WT_QGKI)
 #include <drm/drm_notifier.h>
+#endif
 
 #define FPC_TTW_HOLD_TIME 2000
 
@@ -598,12 +600,12 @@ static ssize_t compatible_all_set(struct device *dev,
 	}else if(!strncmp(buf, "disable", strlen("disable")) && fpc1020->compatible_enabled != 0){
 		if (gpio_is_valid(fpc1020->irq_gpio))
 		{
-			devm_gpio_free(dev, fpc1020->irq_gpio);
+			gpio_free(fpc1020->irq_gpio);
 			pr_info("remove irq_gpio success\n");
 		}
 		if (gpio_is_valid(fpc1020->rst_gpio))
 		{
-			devm_gpio_free(dev, fpc1020->rst_gpio);
+			gpio_free(fpc1020->rst_gpio);
 			pr_info("remove rst_gpio success\n");
 		}
 		devm_free_irq(dev, gpio_to_irq(fpc1020->irq_gpio), fpc1020);
@@ -682,7 +684,7 @@ static int fpc1020_request_named_gpio(struct fpc1020_data *fpc1020,
 	}
 	*gpio = rc;
 
-	rc = devm_gpio_request(dev, *gpio, label);
+	rc = gpio_request(*gpio, label);
 	if (rc) {
 		dev_err(dev, "failed to request gpio %d\n", *gpio);
 		return rc;

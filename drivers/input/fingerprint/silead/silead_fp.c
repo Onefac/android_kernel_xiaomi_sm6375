@@ -771,11 +771,10 @@ static int silfp_proc_open(struct inode *inode, struct file *file)
     return single_open(file, silfp_proc_show, NULL);
 }
 
-static const struct file_operations silfp_proc_fops = {
-    .owner = THIS_MODULE,
-    .read  = seq_read,
-    .open  = silfp_proc_open,
-    .release = single_release,
+static const struct proc_ops silfp_proc_fops = {
+    .proc_read  = seq_read,
+    .proc_open  = silfp_proc_open,
+    .proc_release = single_release,
 };
 
 static int silfp_proc_create_node(struct silfp_data *fp_dev)
