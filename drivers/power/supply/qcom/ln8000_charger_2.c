@@ -475,7 +475,6 @@ static int ln8000_enable_wdt(struct ln8000_info *info, bool enable)
         return ln8000_update_reg(info, LN8000_REG_TIMER_CTRL, 0x1 << 7, enable << 7);
 }
 
-#if 0
 static int ln8000_set_wdt(struct ln8000_info *info, unsigned int cfg)
 {
         if (cfg >= LN8000_WATCHDOG_MAX) {
@@ -484,7 +483,6 @@ static int ln8000_set_wdt(struct ln8000_info *info, unsigned int cfg)
 
         return ln8000_update_reg(info, LN8000_REG_TIMER_CTRL, 0x3 << 5, cfg << 5);
 }
-#endif
 
 /* unplug / reverse-current detection */
 static int ln8000_enable_rcp(struct ln8000_info *info, bool enable)
@@ -1081,7 +1079,17 @@ static int ln_iio_write_raw(struct iio_dev *indio_dev,
 	case PSY_IIO_CHARGING_ENABLED:
 		ln_info("POWER_SUPPLY_PROP_CHARGING_ENABLED: %s\n",
 				val1 ? "enable" : "disable");
+		/*
+		 * Arm the watchdog while switching so the pump stops by
+		 * itself if the policy stops talking to it.
+		 */
+		if (val1) {
+			ln8000_set_wdt(info, LN8000_WATCHDOG_5SEC);
+			ln8000_enable_wdt(info, true);
+		}
 		rc = psy_chg_set_charging_enable(info, val1);
+		if (!val1)
+			ln8000_enable_wdt(info, false);
 		break;
 	case PSY_IIO_PRESENT:
         rc = psy_chg_set_present(info, !!val1);
@@ -1110,6 +1118,9 @@ static int ln_iio_read_raw(struct iio_dev *indio_dev,
 	switch (chan->channel) {
 	case PSY_IIO_CHARGING_ENABLED:
 		*val1 = psy_chg_get_charging_enabled(info);
+		/* Kick the watchdog on every poll from the policy */
+		if (*val1)
+			ln8000_set_wdt(info, LN8000_WATCHDOG_5SEC);
 		break;
 	case PSY_IIO_STATUS:
 		*val1 = 0;
