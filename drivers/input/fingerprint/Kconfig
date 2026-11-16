@@ -17,5 +17,15 @@ menuconfig INPUT_FINGERPRINT
 
 if INPUT_FINGERPRINT
 
+source "drivers/input/fingerprint/fpc/Kconfig"
+source "drivers/input/fingerprint/goodix/Kconfig"
 source "drivers/input/fingerprint/mi_fp/Kconfig"
+source "drivers/input/fingerprint/silead/Kconfig"
+
+config FINGERPRINT_SILEAD
+	tristate "fingerprint silead"
+	default n
+	help
+	  Say Y here if you have a silead
+	  If unsure, say N.
 endif
