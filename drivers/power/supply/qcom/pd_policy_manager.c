@@ -148,7 +148,7 @@ static bool is_cp_chan_valid(struct usbpd_pm *chip,
 		return false;
 
 	if (!chip->cp_iio[chan]) {
-		chip->cp_iio[chan] = iio_channel_get(chip->dev,
+		chip->cp_iio[chan] = fwnode_iio_channel_get_by_name(chip->pumps,
 					cp_iio_chan_name[chan]);
 		if (IS_ERR(chip->cp_iio[chan])) {
 			rc = PTR_ERR(chip->cp_iio[chan]);
@@ -172,7 +172,7 @@ static bool is_cp_psy_chan_valid(struct usbpd_pm *chip,
 		return false;
 
 	if (!chip->cp_sec_iio[chan]) {
-		chip->cp_sec_iio[chan] = iio_channel_get(chip->dev,
+		chip->cp_sec_iio[chan] = fwnode_iio_channel_get_by_name(chip->pumps,
 					cp_sec_iio_chan_name[chan]);
 		if (IS_ERR(chip->cp_sec_iio[chan])) {
 			rc = PTR_ERR(chip->cp_sec_iio[chan]);
@@ -1439,6 +1439,13 @@ static int  usbpd_iio_init(struct usbpd_pm *pdpm)
 {
 	pdpm->shutdown_flag = false;
 	pdpm->isln8000flg = false;
+	/*
+	 * Only one pump variant is fitted: keep the channels in a child node
+	 * so fw_devlink doesn't wait for the absent one.
+	 */
+	pdpm->pumps = device_get_named_child_node(pdpm->dev, "charge-pumps");
+	if (!pdpm->pumps)
+		return -ENODEV;
 	pdpm->cp_iio = devm_kcalloc(pdpm->dev,
 		ARRAY_SIZE(cp_iio_chan_name), sizeof(*pdpm->cp_iio), GFP_KERNEL);
 	if (!pdpm->cp_iio)
@@ -1522,6 +1529,7 @@ static int usbpd_pm_remove(struct platform_device *pdev)
 		power_supply_put(pdpm->sw_psy);
 	if (pdpm->bms_psy)
 		power_supply_put(pdpm->bms_psy);
+	fwnode_handle_put(pdpm->pumps);
 
 	return 0;
 }

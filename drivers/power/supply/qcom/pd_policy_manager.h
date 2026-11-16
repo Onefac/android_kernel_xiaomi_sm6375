@@ -192,6 +192,7 @@ struct usbpd_pm {
 	struct iio_channel	**cp_sec_iio;
 	struct platform_device *pdev;
 	struct device *dev;
+	struct fwnode_handle *pumps;
 	int shutdown_flag;
 #else
     struct power_supply *cp_psy;
