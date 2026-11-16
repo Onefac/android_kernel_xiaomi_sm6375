@@ -106,6 +106,7 @@ struct cp_device {
 
     int  vout_volt;
     int  vbat_volt;
+    int  vbat_cp;
     int  vbus_volt;
     int  vbus_volt_old;
     int  batt_temp;
@@ -149,6 +150,18 @@ struct usbpd_pm {
     int	request_voltage;
     int	request_current;
     int request_voltage_old;
+    int request_current_old;
+    unsigned long last_request;
+    int ibat_target;
+    int therm_level;
+    int soc;
+    int tune_retry;
+    int attempts;
+    int status_err;
+    bool fault_latched;
+    bool awake;
+    bool pumps_ok;
+    bool sw_checked;
 
 	int	apdo_min_volt;
     int	apdo_max_volt;
@@ -159,6 +172,7 @@ struct usbpd_pm {
     int	adapter_current;
     int	adapter_ptf;
 
+    struct workqueue_struct *wq;
     struct delayed_work pm_work;
 
     struct notifier_block nb;
@@ -168,8 +182,8 @@ struct usbpd_pm {
     spinlock_t psy_change_lock;
 
 	struct power_supply *sw_psy;
+	struct power_supply *fc_psy;
 	struct power_supply *bms_psy;
-	int therm_curr;
 
 	int pps_temp_flag;
 	int voltage_max;
