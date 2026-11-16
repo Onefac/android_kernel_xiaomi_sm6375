@@ -72,5 +72,29 @@ config SMB358_CHARGER
           The driver supports charger enable/disable.
           The driver reports the charger status via the power supply framework.
           A charger status change triggers an IRQ via the device STAT pin.
-endif
+config CHARGER_SC8551
+	tristate "SC8551 Divider Charger Driver"
+	depends on I2C
+	default n
+	help
+	  Say Y here to enable support of sc8551 divider charger
+	  It is mainly used as divider charger for
+	  direct charge
 
+config CHARGER_LN8000
+	tristate "LN8000 Divider Charger Driver"
+	depends on I2C
+	default n
+	help
+	  Say Y here to enable support of ln8000 divider charger
+	  It is mainly used as divider charger for
+	  direct charge
+
+config CHARGER_PD_POLICY_MANAGER
+	tristate "Charge pump PPS policy manager"
+	depends on IIO && TYPEC_TCPM
+	help
+	  Say Y here to enable the policy manager driving the divider
+	  charge pumps from a USB PD PPS source.
+
+endif

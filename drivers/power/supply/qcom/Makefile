@@ -9,3 +9,7 @@ qcom-smb1398-charger-y += smb1398-charger.o
 obj-$(CONFIG_SMB1355_SLAVE_CHARGER)	+= qcom-smb1355-charger.o
 qcom-smb1355-charger-y += smb1355-charger.o
 obj-$(CONFIG_SMB358_CHARGER)    += smb358-charger.o
+obj-$(CONFIG_CHARGER_SC8551)	+= sc8551_charger.o
+obj-$(CONFIG_CHARGER_LN8000)	+= ln8000_charger.o
+obj-$(CONFIG_CHARGER_LN8000)	+= ln8000_charger_2.o
+obj-$(CONFIG_CHARGER_PD_POLICY_MANAGER)	+= pd_policy_manager.o
