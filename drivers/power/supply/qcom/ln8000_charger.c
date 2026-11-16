@@ -42,7 +42,9 @@
 #include <linux/iio/consumer.h>
 #include "ln8000_reg.h"
 #include "ln8000_iio.h"
+#ifdef CONFIG_WT_QGKI
 #include <linux/hardware_info.h>
+#endif
 
 static const char *ln8000_dev_name[] = {
         "ln8000-standalone",
@@ -473,7 +475,6 @@ static int ln8000_enable_wdt(struct ln8000_info *info, bool enable)
         return ln8000_update_reg(info, LN8000_REG_TIMER_CTRL, 0x1 << 7, enable << 7);
 }
 
-#if 0
 static int ln8000_set_wdt(struct ln8000_info *info, unsigned int cfg)
 {
         if (cfg >= LN8000_WATCHDOG_MAX) {
@@ -482,7 +483,6 @@ static int ln8000_set_wdt(struct ln8000_info *info, unsigned int cfg)
 
         return ln8000_update_reg(info, LN8000_REG_TIMER_CTRL, 0x3 << 5, cfg << 5);
 }
-#endif
 
 /* unplug / reverse-current detection */
 static int ln8000_enable_rcp(struct ln8000_info *info, bool enable)
@@ -1079,7 +1079,17 @@ static int ln_iio_write_raw(struct iio_dev *indio_dev,
 	case PSY_IIO_CHARGING_ENABLED:
 		ln_info("POWER_SUPPLY_PROP_CHARGING_ENABLED: %s\n",
 				val1 ? "enable" : "disable");
+		/*
+		 * Arm the watchdog while switching so the pump stops by
+		 * itself if the policy stops talking to it.
+		 */
+		if (val1) {
+			ln8000_set_wdt(info, LN8000_WATCHDOG_5SEC);
+			ln8000_enable_wdt(info, true);
+		}
 		rc = psy_chg_set_charging_enable(info, val1);
+		if (!val1)
+			ln8000_enable_wdt(info, false);
 		break;
 	case PSY_IIO_PRESENT:
         rc = psy_chg_set_present(info, !!val1);
@@ -1108,6 +1118,9 @@ static int ln_iio_read_raw(struct iio_dev *indio_dev,
 	switch (chan->channel) {
 	case PSY_IIO_CHARGING_ENABLED:
 		*val1 = psy_chg_get_charging_enabled(info);
+		/* Kick the watchdog on every poll from the policy */
+		if (*val1)
+			ln8000_set_wdt(info, LN8000_WATCHDOG_5SEC);
 		break;
 	case PSY_IIO_STATUS:
 		*val1 = 0;
@@ -1192,8 +1205,8 @@ static int ln_iio_read_raw(struct iio_dev *indio_dev,
 	return IIO_VAL_INT;
 }
 
-static int ln_iio_of_xlate(struct iio_dev *indio_dev,
-				const struct of_phandle_args *iiospec)
+static int ln_iio_fwnode_xlate(struct iio_dev *indio_dev,
+				const struct fwnode_reference_args *iiospec)
 {
 	struct ln8000_info *chip = iio_priv(indio_dev);
 	struct iio_chan_spec *iio_chan = chip->iio_chan;
@@ -1210,7 +1223,7 @@ static int ln_iio_of_xlate(struct iio_dev *indio_dev,
 static const struct iio_info ln_iio_info = {
 	.read_raw	= ln_iio_read_raw,
 	.write_raw	= ln_iio_write_raw,
-	.of_xlate	= ln_iio_of_xlate,
+	.fwnode_xlate	= ln_iio_fwnode_xlate,
 };
 
 static int ln_init_iio_psy(struct ln8000_info *chip)
@@ -1641,11 +1654,7 @@ static int ln8000_create_debugfs_entries(struct ln8000_info *info)
                 ln_err("unable to create debug dir\n");
                 return -ENOENT;
         } else {
-                ent = debugfs_create_x32("address", S_IFREG | S_IWUSR | S_IRUGO, info->debug_root, &(info->debug_address));
-                if (!ent) {
-                        ln_err("unable to create address debug file\n");
-                        return -ENOENT;
-                }
+                debugfs_create_x32("address", S_IFREG | S_IWUSR | S_IRUGO, info->debug_root, &(info->debug_address));
                 ent = debugfs_create_file("data", S_IFREG | S_IWUSR | S_IRUGO, info->debug_root, info, &register_debug_ops);
                 if (!ent) {
                         ln_err("unable to create data debug file\n");
@@ -1834,7 +1843,7 @@ static int ln8000_get_dev_role(struct i2c_client *client)
 
         dev_info(&client->dev,"%s: matched to %s\n", __func__, of_id->compatible);
 
-        return (int)of_id->data;
+        return (int)(uintptr_t)of_id->data;
 }
 
 static int ln8000_parse_dt(struct ln8000_info *info)
@@ -1950,14 +1959,12 @@ static int ln8000_probe(struct i2c_client *client, const struct i2c_device_id *i
 
         info->dev_role = ln8000_get_dev_role(client);
         if (IS_ERR_VALUE((unsigned long)info->dev_role)) {
-                kfree(info);
                 return -EINVAL;
         }
 
         info->pdata = devm_kzalloc(&client->dev, sizeof(struct ln8000_platform_data), GFP_KERNEL);
         if (info->pdata == NULL) {
                 ln_err("fail to alloc devm for ln8000_platform_data\n");
-                kfree(info);
                 return -ENOMEM;
         }
         info->dev = &client->dev;
@@ -2049,13 +2056,11 @@ err_cleanup:
         mutex_destroy(&info->i2c_lock);
         mutex_destroy(&info->irq_lock);
 err_devmem:
-        kfree(info->pdata);
-        kfree(info);
 
         return ret;
 }
 
-static int ln8000_remove(struct i2c_client *client)
+static void ln8000_remove(struct i2c_client *client)
 {
         struct ln8000_info *info = i2c_get_clientdata(client);
 
@@ -2082,10 +2087,6 @@ static int ln8000_remove(struct i2c_client *client)
         mutex_destroy(&info->i2c_lock);
         mutex_destroy(&info->irq_lock);
 
-        kfree(info->pdata);
-        kfree(info);
-
-        return 0;
 }
 
 static void ln8000_shutdown(struct i2c_client *client)

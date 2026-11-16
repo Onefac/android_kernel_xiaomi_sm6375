@@ -31,7 +31,9 @@
 #include <linux/iio/consumer.h>
 #include "sc8551_reg.h"
 #include "sc8551_iio.h"
+#ifdef CONFIG_WT_QGKI
 #include <linux/hardware_info.h>
+#endif
 
 typedef enum {
 	ADC_IBUS,
@@ -426,6 +428,12 @@ static int sc8551_enable_wdt(struct sc8551 *sc, bool enable)
 	return ret;
 }
 //EXPORT_SYMBOL_GPL(sc8551_enable_wdt);
+
+static int sc8551_set_wdt_timeout(struct sc8551 *sc, u8 timeout)
+{
+	return sc8551_update_bits(sc, SC8551_REG_0B, SC8551_WATCHDOG_MASK,
+				  timeout << SC8551_WATCHDOG_SHIFT);
+}
 
 /*static int sc8551_set_wdt(struct sc8551 *sc, int ms)
 {
@@ -1658,7 +1666,17 @@ static int sc_iio_write_raw(struct iio_dev *indio_dev,
 
 	switch (chan->channel) {
 	case PSY_IIO_CHARGING_ENABLED:
+		/*
+		 * Arm the watchdog while switching so the pump stops by
+		 * itself if the policy stops talking to it.
+		 */
+		if (val1) {
+			sc8551_set_wdt_timeout(sc, SC8551_WATCHDOG_5S);
+			sc8551_enable_wdt(sc, true);
+		}
 		sc8551_enable_charge(sc, val1);
+		if (!val1)
+			sc8551_enable_wdt(sc, false);
 		sc8551_check_charge_enabled(sc, &sc->charge_enabled);
 		sc_info("POWER_SUPPLY_PROP_CHARGING_ENABLED: %s\n",
 				val1 ? "enable" : "disable");
@@ -1696,6 +1714,9 @@ static int sc_iio_read_raw(struct iio_dev *indio_dev,
 	switch (chan->channel) {
 	case PSY_IIO_CHARGING_ENABLED:
 		sc8551_check_charge_enabled(sc, &sc->charge_enabled);
+		/* Kick the watchdog on every poll from the policy */
+		if (sc->charge_enabled)
+			sc8551_set_wdt_timeout(sc, SC8551_WATCHDOG_5S);
 		*val1 = sc->charge_enabled;
 		break;
 	case PSY_IIO_STATUS:
@@ -1808,8 +1829,8 @@ static int sc_iio_read_raw(struct iio_dev *indio_dev,
 	return IIO_VAL_INT;
 }
 
-static int sc_iio_of_xlate(struct iio_dev *indio_dev,
-				const struct of_phandle_args *iiospec)
+static int sc_iio_fwnode_xlate(struct iio_dev *indio_dev,
+				const struct fwnode_reference_args *iiospec)
 {
 	struct sc8551 *chip = iio_priv(indio_dev);
 	struct iio_chan_spec *iio_chan = chip->iio_chan;
@@ -1826,7 +1847,7 @@ static int sc_iio_of_xlate(struct iio_dev *indio_dev,
 static const struct iio_info sc_iio_info = {
 	.read_raw	= sc_iio_read_raw,
 	.write_raw	= sc_iio_write_raw,
-	.of_xlate	= sc_iio_of_xlate,
+	.fwnode_xlate	= sc_iio_fwnode_xlate,
 };
 
 static int sc_init_iio_psy(struct sc8551 *chip)
@@ -2465,7 +2486,7 @@ static int sc8551_resume(struct device *dev)
 
 	return 0;
 }
-static int sc8551_charger_remove(struct i2c_client *client)
+static void sc8551_charger_remove(struct i2c_client *client)
 {
 	struct sc8551 *sc = i2c_get_clientdata(client);
 
@@ -2480,8 +2501,6 @@ static int sc8551_charger_remove(struct i2c_client *client)
 	mutex_destroy(&sc->data_lock);
 	mutex_destroy(&sc->i2c_rw_lock);
 	mutex_destroy(&sc->irq_complete);
-
-	return 0;
 }
 
 

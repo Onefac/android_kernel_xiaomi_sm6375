@@ -14,7 +14,6 @@
 #include <linux/version.h>
 #include <linux/workqueue.h>
 #include <linux/power_supply.h>
-#include <../../../usb/typec/tcpc/inc/tcpm.h>
 
 #define IIO_SECOND_CHANNEL_OFFSET 15
 enum pm_state {
@@ -107,6 +106,7 @@ struct cp_device {
 
     int  vout_volt;
     int  vbat_volt;
+    int  vbat_cp;
     int  vbus_volt;
     int  vbus_volt_old;
     int  batt_temp;
@@ -129,10 +129,38 @@ struct cp_device {
 };
 
 #define PM_STATE_LOG_MAX    32
+struct fc_step {
+	int max;	/* upper bound, battery mV or 0.1 C */
+	int ma;		/* battery current cap */
+};
+
+struct fc_cfg {
+	bool dual;		/* master + slave pumps */
+	int pps_curr_max_ma;	/* stock bus_curr_lp_lmt */
+	int ibat_max_ma;	/* stock BATT_FAST_CHG_CURR */
+	int vbat_cv_mv;
+	int vbat_max_mv;	/* stock float voltage */
+	int vbat_cp_max_mv;	/* below the pump battery OVP alarm */
+	int taper_ma;		/* stock fc2_taper_current */
+	int aged_mv;		/* first CC step after FC_AGED_CYCLES */
+	const struct fc_step *cc;	/* pumps, by battery voltage */
+	int cold_ma;		/* pumps, 5 C to 10 C */
+	int cool_ma;		/* pumps, 10 C to 15 C */
+	const struct fc_step *jeita;	/* switching charger, by temperature */
+	const int *therm;	/* thermal levels, stock thermal_mitigation */
+	int therm_n;
+};
+
 struct usbpd_pm {
-    struct tcpc_device *tcpc;
-    struct notifier_block tcp_nb;
-    struct charger_device *sw_chg;
+	const struct fc_cfg *cfg;
+	int user_ua;		/* charging control limit */
+	int cycles;
+	struct delayed_work sw_work;
+	int sw_ma;
+	int sw_fv;
+	bool sw_hot;
+
+    struct power_supply *pps_psy;
 
     enum pm_state state;
     struct cp_device cp;
@@ -148,10 +176,31 @@ struct usbpd_pm {
     bool psy_change_running;
     bool pps_leave;
 
-    int hrst_cnt;
     int	request_voltage;
     int	request_current;
     int request_voltage_old;
+    int request_current_old;
+    unsigned long last_request;
+    int ibat_target;
+    int therm_level;
+    int soc;
+    int tune_retry;
+    int attempts;
+    int status_err;
+    int status_err_cnt;
+    bool fault_latched;
+    bool cable_limited;
+    bool cable_r_known;
+    struct {
+        int n;			/* samples */
+        int ibus;		/* mA, sum */
+        int drop;		/* mV, sum */
+    } cable[2];			/* low and high bus current windows */
+    bool offline;
+    unsigned long offline_at;
+    bool awake;
+    bool pumps_ok;
+    bool sw_checked;
 
 	int	apdo_min_volt;
     int	apdo_max_volt;
@@ -162,9 +211,8 @@ struct usbpd_pm {
     int	adapter_current;
     int	adapter_ptf;
 
+    struct workqueue_struct *wq;
     struct delayed_work pm_work;
-    struct delayed_work tcp_work;
-    struct delayed_work pd_work;
 
     struct notifier_block nb;
 
@@ -172,24 +220,22 @@ struct usbpd_pm {
     struct work_struct usb_psy_change_work;
     spinlock_t psy_change_lock;
 
-    struct power_supply *usb_psy;
 	struct power_supply *sw_psy;
+	struct power_supply *fc_psy;
+	struct power_supply *bms_psy;
 
 	int pps_temp_flag;
 	int voltage_max;
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
 	struct iio_channel	**cp_iio;
 	struct iio_channel	**cp_sec_iio;
-	struct iio_channel	**bms_iio;
-	struct iio_channel	**main_iio;
-	struct iio_channel	**apdo_iio;
 	struct platform_device *pdev;
 	struct device *dev;
+	struct fwnode_handle *pumps;
 	int shutdown_flag;
 #else
     struct power_supply *cp_psy;
     struct power_supply *cp_sec_psy;
-	struct power_supply *bms_psy;
 #endif
 	bool isln8000flg;
 };
