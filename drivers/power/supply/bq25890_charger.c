@@ -27,6 +27,7 @@
 #define BQ25895_ID			7
 #define BQ25896_ID			0
 #define SYV690_ID			1
+#define SC89890H_ID			4
 
 #define PUMP_EXPRESS_START_DELAY	(5 * HZ)
 #define PUMP_EXPRESS_MAX_TRIES		6
@@ -1297,6 +1298,12 @@ static int bq25890_get_chip_version(struct bq25890_device *bq)
 	case BQ25890_ID:
 	/* Silergy SYV690 is a BQ25890 compatible part */
 	case SYV690_ID:
+	/*
+	 * SouthChip SC89890H uses the BQ25890 register map. Its ICHG and
+	 * ITERM steps are 60 mA (ITERM from 30 mA) and its boost voltage
+	 * steps are 100 mV from 3.9 V, so these end up lower than requested.
+	 */
+	case SC89890H_ID:
 		bq->chip_version = BQ25890;
 		break;
 
