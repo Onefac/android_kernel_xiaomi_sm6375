@@ -2427,3 +2427,11 @@ source "drivers/acpi/Kconfig"
 source "arch/arm64/kvm/Kconfig"
 
 source "arch/arm64/gunyah/Kconfig"
+
+config TARGET_PRODUCT_GEMSTONE
+	bool "Target product is gemstone"
+	default n
+
+config TARGET_PRODUCT_VEUX
+	bool "Target product is veux"
+	default n
