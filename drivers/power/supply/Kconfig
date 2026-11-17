@@ -964,6 +964,12 @@ config BATTERY_UG3105
 	  device is off or suspended, the functionality of this driver is
 	  limited to reporting capacity only.
 
+config FG_SM5602
+	tristate "Silicon Mitus SM5602 fuel gauge driver"
+	depends on I2C
+	help
+	  Say Y to enable support for the Silicon Mitus SM5602 fuel gauge.
+
 source "drivers/power/supply/qcom/Kconfig"
 
 endif # POWER_SUPPLY

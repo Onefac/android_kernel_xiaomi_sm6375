@@ -37,12 +37,7 @@
 #include <linux/random.h>
 #include <linux/ktime.h>
 #include <linux/restart_block.h>
-#include <sm5602_fg.h>
-//#include <linux/pmic-voter.h>//"pmic-voter.h"
-#include "qcom-pmic-voter.h"
-#include "sm5602_iio.h"
-#include <linux/iio/consumer.h>
-#include <dt-bindings/iio/qti_power_supply_iio.h>
+#include "sm5602_fg.h"
 //#include "step-chg-jeita.h"
 
 #include <linux/err.h>
@@ -192,11 +187,6 @@ extern void *charger_ipc_log_context;
 #define SM_REPORT_FULL_SOC	980  //98.0%
 #define SM_CHARGE_FULL_SOC	975  //97.5%
 #define SM_RECHARGE_SOC		971  //98.5%
-
-#define BMS_FG_VERIFY		"BMS_FG_VERIFY"
-#define BMS_FC_VOTER		"BMS_FC_VOTER"
-
-#define LN8000_IIO_CHANNEL_OFFSET 16
 
 enum sm_fg_reg_idx {
 	SM_FG_REG_DEVICE_ID = 0,
@@ -483,7 +473,6 @@ struct sm_fg_chip {
 	int	batt_id;
 	int gpio_int;
 
-	struct notifier_block   nb;
 
 	/* Status Tracking */
 	bool batt_present;
@@ -615,9 +604,6 @@ struct sm_fg_chip {
 
 	struct delayed_work monitor_work;
 	unsigned long last_update;
-	struct votable *fcc_votable;
-	struct votable *fv_votable;
-	struct votable	*chg_dis_votable;
 
 	/* Debug */
 	int	skip_reads;
@@ -629,10 +615,6 @@ struct sm_fg_chip {
 	int	fake_chip_ok;
 	struct dentry *debug_root;
 	struct power_supply* fg_psy;
-	struct power_supply *usb_psy;
-	struct power_supply *batt_psy;
-	struct power_supply *bbc_psy;
-	struct power_supply *cp_psy;
 	struct power_supply_desc fg_psy_d;
 
 	struct batt_params	param;
@@ -641,19 +623,9 @@ struct sm_fg_chip {
 	bool overtemp_delay_on; //20220108 : W/A for over 60degree
 	bool overtemp_allow_restart; //20220108 : W/A for over 60degree
 	struct delayed_work LowBatteryCheckWork;
-	struct delayed_work retry_battery_id_work;
 	bool low_battery_power;
 	bool start_low_battery_check;
 
-	// longcheer nielianjie10 2022.8.11 add iio ,remove psy node
-	struct iio_dev  *indio_dev;
-	struct iio_chan_spec    *iio_chan;
-	struct iio_channel      *int_iio_chans;
-	struct iio_channel	**ds_iio;
-	struct iio_channel	**nopmi_chg_iio;
-	struct iio_channel	**cp_iio;
-	struct iio_channel	**main_iio;
-	bool isln8000flag;
 };
 
 #if defined(ENABLE_TEMP_AVG)
@@ -662,224 +634,8 @@ static int calculate_delta_time(ktime_t time_stamp, int *delta_time_s);
 static int show_registers(struct seq_file *m, void *data);
 static bool fg_init(struct i2c_client *client);
 static int fg_set_fastcharge_mode(struct sm_fg_chip *sm, bool enable);
-static int fg_read_current(struct sm_fg_chip *sm);
+static int fg_read_current(struct sm_fg_chip *sm, int *err);
 static bool fg_reg_init(struct i2c_client *client);
-
-enum sm5602_iio_type {
-	SM_DS,
-	SM_USB,
-	SM_CP,
-	SM_MAIN,
-};
-
-enum ds_iio_channels {
-	DS_AUTHEN_RESULT,
-	DS_ROMID,
-	DS_STATUS,
-	DS_PAGE0_DATA,
-	DS_CHIP_OK,
-};
-
-static const char * const ds_iio_chan_name[] = {
-	[DS_AUTHEN_RESULT] = "ds_authen_result",
-	[DS_ROMID] = "ds_romid",
-	[DS_STATUS] = "ds_status",
-	[DS_PAGE0_DATA] = "ds_page0_data",
-	[DS_CHIP_OK] = "ds_chip_ok",
-};
-
-enum nopmi_chg_iio_channels {
-	NOPMI_CHG_USB_REAL_TYPE,
-};
-
-static const char * const nopmi_chg_iio_chan_name[] = {
-	[NOPMI_CHG_USB_REAL_TYPE] = "usb_real_type",
-};
-
-enum cp_iio_channels {
-	CHARGE_PUMP_CHARGING_ENABLED,
-	CHARGE_PUMP_SC_BATTERY_VOLTAGE,
-	CHARGE_PUMP_LN_CHARGING_ENABLED = LN8000_IIO_CHANNEL_OFFSET,
-	CHARGE_PUMP_LN_BATTERY_VOLTAGE,
-};
-
-static const char * const cp_iio_chan_name[] = {
-	[CHARGE_PUMP_CHARGING_ENABLED] = "charging_enabled",
-	[CHARGE_PUMP_SC_BATTERY_VOLTAGE] = "sc_battery_voltage",
-	[CHARGE_PUMP_LN_CHARGING_ENABLED] = "ln_charging_enabled",
-	[CHARGE_PUMP_LN_BATTERY_VOLTAGE] = "ln_battery_voltage",
-};
-
-enum main_iio_channels {
-	MAIN_CHARGE_DONE,
-};
-
-static const char * const main_iio_chan_name[] = {
-	[MAIN_CHARGE_DONE] = "charge_done",
-};
-
-static bool is_ds_chan_valid(struct sm_fg_chip *sm,
-		enum ds_iio_channels chan)
-{
-	int rc;
-
-	if (IS_ERR(sm->ds_iio[chan])){
-		pr_err("ds_iio[chan] ERROR!\n");
-		return false;
-	}
-
-	if (!sm->ds_iio[chan]) {
-		sm->ds_iio[chan] = iio_channel_get(sm->dev,
-					ds_iio_chan_name[chan]);
-		if (IS_ERR(sm->ds_iio[chan])) {
-			rc = PTR_ERR(sm->ds_iio[chan]);
-			if (rc == -EPROBE_DEFER)
-				sm->ds_iio[chan] = NULL;
-			pr_err("Failed to get IIO channel %s, rc=%d\n",
-				ds_iio_chan_name[chan], rc);
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool is_nopmi_chg_chan_valid(struct sm_fg_chip *sm,
-		enum nopmi_chg_iio_channels chan)
-{
-	int rc;
-	if (IS_ERR(sm->nopmi_chg_iio[chan]))
-		return false;
-	if (!sm->nopmi_chg_iio[chan]) {
-		sm->nopmi_chg_iio[chan] = iio_channel_get(sm->dev,
-					nopmi_chg_iio_chan_name[chan]);
-		if (IS_ERR(sm->nopmi_chg_iio[chan])) {
-			rc = PTR_ERR(sm->nopmi_chg_iio[chan]);
-			if (rc == -EPROBE_DEFER)
-				sm->nopmi_chg_iio[chan] = NULL;
-			pr_err("Failed to get IIO channel %s, rc=%d\n",
-				nopmi_chg_iio_chan_name[chan], rc);
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool is_cp_chan_valid(struct sm_fg_chip *sm,
-		enum cp_iio_channels chan)
-{
-	int rc;
-	if (IS_ERR(sm->cp_iio[chan]))
-		return false;
-	if (!sm->cp_iio[chan]) {
-		sm->cp_iio[chan] = iio_channel_get(sm->dev,
-					cp_iio_chan_name[chan]);
-		if (IS_ERR(sm->cp_iio[chan])) {
-			rc = PTR_ERR(sm->cp_iio[chan]);
-			if (rc == -EPROBE_DEFER)
-				sm->cp_iio[chan] = NULL;
-			pr_err("Failed to get IIO channel %s, rc=%d\n",
-				cp_iio_chan_name[chan], rc);
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool is_main_chan_valid(struct sm_fg_chip *sm,
-		enum main_iio_channels chan)
-{
-	int rc;
-	if (IS_ERR(sm->main_iio[chan]))
-		return false;
-	if (!sm->main_iio[chan]) {
-		sm->main_iio[chan] = iio_channel_get(sm->dev,
-					main_iio_chan_name[chan]);
-		if (IS_ERR(sm->main_iio[chan])) {
-			rc = PTR_ERR(sm->main_iio[chan]);
-			if (rc == -EPROBE_DEFER)
-				sm->main_iio[chan] = NULL;
-			pr_err("Failed to get IIO channel %s, rc=%d\n",
-				main_iio_chan_name[chan], rc);
-			return false;
-		}
-	}
-	return true;
-}
-
-int sm5602_get_iio_channel(struct sm_fg_chip *sm,
-			enum sm5602_iio_type type, int channel, int *val)
-{
-	struct iio_channel *iio_chan_list = NULL;
-	int rc = 0;
-
-	switch (type) {
-	case SM_DS:
-		if (!is_ds_chan_valid(sm, channel))
-			return -ENODEV;
-		iio_chan_list = sm->ds_iio[channel];
-		break;
-	case SM_USB:
-		if (!is_nopmi_chg_chan_valid(sm, channel))
-			return -ENODEV;
-		iio_chan_list = sm->nopmi_chg_iio[channel];
-		break;
-	case SM_CP:
-		if (!is_cp_chan_valid(sm, channel))
-			return -ENODEV;
-		iio_chan_list = sm->cp_iio[channel];
-		break;
-	case SM_MAIN:
-		if (!is_main_chan_valid(sm, channel))
-			return -ENODEV;
-		iio_chan_list = sm->main_iio[channel];
-		break;
-	default:
-		pr_err_ratelimited("iio_type %d is not supported\n", type);
-		return -EINVAL;
-	}
-
-	rc = iio_read_channel_processed(iio_chan_list, val);
-	fg_dbg(PR_OEM,"rc = %d, val = %d.\n",rc ,val);
-
-	return rc < 0 ? rc : 0;
-}
-
-int sm5602_set_iio_channel(struct sm_fg_chip *sm,
-			enum sm5602_iio_type type, int channel, int val)
-{
-	struct iio_channel *iio_chan_list = NULL;
-	int rc = 0;
-
-	switch (type) {
-	case SM_DS:
-		if (!is_ds_chan_valid(sm, channel))
-			return -ENODEV;
-		iio_chan_list = sm->ds_iio[channel];
-		break;
-	case SM_USB:
-		if (!is_nopmi_chg_chan_valid(sm, channel))
-			return -ENODEV;
-		iio_chan_list = sm->nopmi_chg_iio[channel];
-		break;
-	case SM_CP:
-		if (!is_cp_chan_valid(sm, channel))
-			return -ENODEV;
-		iio_chan_list = sm->cp_iio[channel];
-		break;
-	case SM_MAIN:
-		if (!is_main_chan_valid(sm, channel))
-			return -ENODEV;
-		iio_chan_list = sm->main_iio[channel];
-		break;
-	default:
-		pr_err_ratelimited("iio_type %d is not supported\n", type);
-		return -EINVAL;
-	}
-
-	rc = iio_write_channel_raw(iio_chan_list, val);
-
-	return rc < 0 ? rc : 0;
-}
 
 static int __fg_read_word(struct i2c_client *client, u8 reg, u16 *val)
 {
@@ -1118,31 +874,6 @@ static int fg_read_soc(struct sm_fg_chip *sm)
 	return soc;
 }
 
-static int fg_get_soc_decimal(struct sm_fg_chip *sm)
-{
-	int raw_soc;
-	raw_soc = fg_read_soc(sm);
-	return raw_soc % 10 * 10;
-}
-
-static int fg_get_soc_decimal_rate(struct sm_fg_chip *sm)
-{
-	int soc,i;
-
-	if(sm->dec_rate_len <= 0)
-		return 0;
-
-	soc = fg_read_soc(sm);
-	soc /= 10;
-
-	for(i = 0; i < sm->dec_rate_len; i += 2){
-		if(soc < sm->dec_rate_seq[i]){
-			return sm->dec_rate_seq[i-1];
-		}
-	}
-	return sm->dec_rate_seq[sm->dec_rate_len-1];
-}
-
 static unsigned int fg_read_ocv(struct sm_fg_chip *sm)
 {
 	int ret;
@@ -1324,7 +1055,7 @@ static int _calculate_battery_temp_ex(struct sm_fg_chip *sm, u16 uval)
 
 	len_meas_data = sizeof(tex_meas_uV)/sizeof(int);
 
-	curr = fg_read_current(sm); 		//fg_read_current(sm) must return mA
+	curr = fg_read_current(sm, NULL); 		//fg_read_current(sm) must return mA
 
 	rtrace = sm->rtrace;//uohm : 7300uohm = 7.3mohm
 
@@ -1360,7 +1091,9 @@ static int _calculate_battery_temp_ex(struct sm_fg_chip *sm, u16 uval)
 	return temp;
 }
 
-static int fg_read_temperature(struct sm_fg_chip *sm, enum sm_fg_temperature_type temperature_type)
+/* err (optional) gets the I2C error, the return value is then the last good one */
+static int fg_read_temperature(struct sm_fg_chip *sm, enum sm_fg_temperature_type temperature_type,
+			       int *err)
 {
 	int ret, temp = 0;
 	u16 data = 0;
@@ -1371,6 +1104,8 @@ static int fg_read_temperature(struct sm_fg_chip *sm, enum sm_fg_temperature_typ
 		ret = fg_read_word(sm, sm->regs[SM_FG_REG_TEMPERATURE_IN], &data);
 		if (ret < 0) {
 			pr_err("could not read temperature in , ret = %d\n", ret);
+			if (err)
+				*err = ret;
 			return pre_temp;
 		} else {
 			/*integer bit*/
@@ -1384,6 +1119,8 @@ static int fg_read_temperature(struct sm_fg_chip *sm, enum sm_fg_temperature_typ
 		ret = fg_read_word(sm, sm->regs[SM_FG_REG_TEMPERATURE_EX], &data);
 		if (ret < 0) {
 			pr_err("could not read temperature ex , ret = %d\n", ret);
+			if (err)
+				*err = ret;
 			return pre_temp;
 		} else {
 			temp = _calculate_battery_temp_ex(sm, data);
@@ -1419,8 +1156,6 @@ static int fg_read_temperature(struct sm_fg_chip *sm, enum sm_fg_temperature_typ
 	case TEMPERATURE_3RD:
 		// If temperature value is obtained from external IC, pls add code in below case.
 		// The unit of temperaute shoud be matched with integer type. ex.Return value(temp) 10 is 10 deg.
-		if (sm->batt_psy == NULL)
-				sm->batt_psy = power_supply_get_by_name("battery");
 /*
 		if (sm->batt_psy) {
 			power_supply_get_property(sm->batt_psy,
@@ -1439,7 +1174,7 @@ static int fg_read_temperature(struct sm_fg_chip *sm, enum sm_fg_temperature_typ
 /*
  *	Return : mV
  */
-static int fg_read_volt(struct sm_fg_chip *sm)
+static int fg_read_volt(struct sm_fg_chip *sm, int *err)
 {
 	int ret = 0;
 	int volt = 0;
@@ -1449,6 +1184,8 @@ static int fg_read_volt(struct sm_fg_chip *sm)
 	ret = fg_read_word(sm, sm->regs[SM_FG_REG_VOLTAGE], &data);
 	if (ret < 0) {
 		pr_err("could not read voltage, ret = %d\n", ret);
+		if (err)
+			*err = ret;
 		return pre_volt;
 	}  else {
 		/* */
@@ -1484,7 +1221,7 @@ static int fg_get_cycle(struct sm_fg_chip *sm)
 }
 
 
-static int fg_read_current(struct sm_fg_chip *sm)
+static int fg_read_current(struct sm_fg_chip *sm, int *err)
 {
 	int ret, rsns = 0;
 	u16 data = 0;
@@ -1495,6 +1232,8 @@ static int fg_read_current(struct sm_fg_chip *sm)
 	ret = fg_read_word(sm, sm->regs[SM_FG_REG_CURRENT], &data);
 	if (ret < 0) {
 		pr_err("could not read current, ret = %d\n", ret);
+		if (err)
+			*err = ret;
 		return ret;
 	} else {
 		/* */
@@ -1579,24 +1318,12 @@ static int fg_read_rmc(struct sm_fg_chip *sm)
 static int get_battery_status(struct sm_fg_chip *sm)
 {
 	union power_supply_propval ret = {0,};
-	int rc;
 
-	if (sm->batt_psy == NULL)
-		sm->batt_psy = power_supply_get_by_name("battery");
-	if (sm->batt_psy) {
-		/* if battery has been registered, use the status property */
-		rc = power_supply_get_property(sm->batt_psy,
-					POWER_SUPPLY_PROP_STATUS, &ret);
-		if (rc) {
-			pr_err("Battery does not export status: %d\n", rc);
-			return POWER_SUPPLY_STATUS_UNKNOWN;
-		}
-		return ret.intval;
-	}
+	if (!sm->fg_psy || power_supply_get_property_from_supplier(sm->fg_psy,
+					POWER_SUPPLY_PROP_STATUS, &ret))
+		return POWER_SUPPLY_STATUS_UNKNOWN;
 
-	/* Default to false if the battery power supply is not registered. */
-	pr_info("battery power supply is not registered\n");
-	return POWER_SUPPLY_STATUS_UNKNOWN;
+	return ret.intval;
 }
 
 static bool is_battery_charging(struct sm_fg_chip *sm)
@@ -1883,7 +1610,6 @@ static void fg_vbatocv_check(struct sm_fg_chip *sm)
 	// iocv error case cover end
 }
 
-static int charge_pump_work_flag = 0;
 static int fg_cal_carc (struct sm_fg_chip *sm)
 {
 	int curr_cal = 0, p_curr_cal=0, n_curr_cal=0, p_delta_cal=0, n_delta_cal=0, p_fg_delta_cal=0, n_fg_delta_cal=0, temp_curr_offset=0;
@@ -1893,8 +1619,6 @@ static int fg_cal_carc (struct sm_fg_chip *sm)
 #ifdef ENABLE_MIX_COMP
 	u16 temp_aging_ctrl = 0;
 #endif
-	union power_supply_propval pval = {0, };
-	static bool firstflag = true;
 
 #ifdef ENABLE_TEMBASE_ZDSCON
         fg_tembase_zdscon(sm);
@@ -2016,40 +1740,8 @@ static int fg_cal_carc (struct sm_fg_chip *sm)
 
     curr_cal = (n_curr_cal << 8) | p_curr_cal;
 
-	if (firstflag) {
-		if(is_cp_chan_valid(sm, 0)) {
-			sm->isln8000flag = false;
-			firstflag = false;
-			pr_info("charge pump is: SC8551\n");
-		} else if(is_cp_chan_valid(sm, LN8000_IIO_CHANNEL_OFFSET)) {
-			sm->isln8000flag = true;
-			firstflag = false;
-			pr_info("charge pump is: LN8000\n");
-		} else {
-			pr_err("charge pump not found!\n");
-		}
-	}
-	//PD Charging
-	if (!sm->isln8000flag) {
-		ret = sm5602_get_iio_channel(sm, SM_CP,
-					CHARGE_PUMP_CHARGING_ENABLED, &pval.intval);
-		if (ret < 0) {
-			pr_err("%s: get sc8551 charging_enabled error.\n", __func__);
-		} else {
-			charge_pump_work_flag = pval.intval;
-		}
-	} else {
-		ret = sm5602_get_iio_channel(sm, SM_CP,
-					CHARGE_PUMP_LN_CHARGING_ENABLED, &pval.intval);
-		if (ret < 0) {
-			pr_err("%s: get ln8000 charging_enabled error.\n", __func__);
-		} else {
-			charge_pump_work_flag = pval.intval;
-		}
-	}
-
-	fg_dbg(PR_OEM,"%s: FCM : fast_charge_mode = %x, fcm_offset = 0x%x, Pre-curr_cal = 0x%x, cp_status = %d\n",
-			__func__, sm->fast_mode, sm->fcm_offset, curr_cal, charge_pump_work_flag);
+	fg_dbg(PR_OEM,"%s: FCM : fast_charge_mode = %x, fcm_offset = 0x%x, Pre-curr_cal = 0x%x\n",
+			__func__, sm->fast_mode, sm->fcm_offset, curr_cal);
 	if (sm->fast_mode) {
 		curr_cal = (n_curr_cal << 8) | (p_curr_cal + sm->fcm_offset);
 	}
@@ -2125,24 +1817,14 @@ static int fg_cal_carc (struct sm_fg_chip *sm)
 	return 1;
 }
 
-//extern bool bq2589x_is_charge_done(void);
 static int fg_get_batt_status(struct sm_fg_chip *sm)
 {
-	int charge_done = 0;
-	int ret = 0;
-
-	if(sm->batt_fc){
-		//charge_done = bq2589x_is_charge_done();
-		ret = sm5602_get_iio_channel(sm, SM_MAIN,
-							MAIN_CHARGE_DONE, &charge_done);
-		pr_info("ret=%d, batt_fc=%d, charge_done=%d\n", ret, sm->batt_fc, charge_done);
-	}
-
+	int status = get_battery_status(sm);
 
 	if (!sm->batt_present)
 		return POWER_SUPPLY_STATUS_UNKNOWN;
-	else if (sm->batt_fc && charge_done && (sm->batt_soc/10 > 95))
-		return POWER_SUPPLY_STATUS_FULL;
+	else if (status != POWER_SUPPLY_STATUS_UNKNOWN)
+		return status;
 	else if (sm->batt_dsg)
 		return POWER_SUPPLY_STATUS_DISCHARGING;
 	else if (sm->batt_curr > 0)
@@ -2173,6 +1855,8 @@ static int fg_get_batt_capacity_level(struct sm_fg_chip *sm)
 
 static int fg_get_batt_health(struct sm_fg_chip *sm)
 {
+	union power_supply_propval val = {0,};
+
 	if (!sm->batt_present)
 		return POWER_SUPPLY_HEALTH_UNKNOWN;
 #ifdef ENABLE_NTC_COMPENSATION_1
@@ -2186,6 +1870,9 @@ static int fg_get_batt_health(struct sm_fg_chip *sm)
 	else if (sm->batt_ut)
 		return POWER_SUPPLY_HEALTH_COLD;
 #endif
+	else if (sm->fg_psy && !power_supply_get_property_from_supplier(sm->fg_psy,
+					POWER_SUPPLY_PROP_HEALTH, &val))
+		return val.intval;
 	else
 		return POWER_SUPPLY_HEALTH_GOOD;
 }
@@ -2206,68 +1893,7 @@ static int read_batt_id_from_gauge(struct sm_fg_chip *sm)
 	return data;
 }
 
-static int write_batt_id_to_gauge(struct sm_fg_chip *sm, int val)
-{
-	int rc = 0;
-
-	if(val <= BATTERY_VENDOR_START || val >= BATTERY_VENDOR_UNKNOWN){
-		pr_err("write val is invalid value !!!\n");
-		return -EINVAL;
-	}
-
-	rc = fg_write_word(sm, FG_REG_BATT_ID, (val & 0XFFFF));
-	if (rc < 0){
-		pr_err("Failed to write FG_REG_BATT_ID, ret = %d\n", rc);
-		return -EINVAL;
-	}
-
-	pr_err("val = %d.\n",val);
-
-	return val;
-}
 /* longcheer nielanjie10 2022.11.23 get battery id from gauge end */
-
-static int get_battery_id_from_ds(struct sm_fg_chip *sm)
-{
-	union power_supply_propval pval = {0, };
-	int batt_id = -1;
-	int rc = 0;
-
-	if (is_ds_chan_valid(sm, 0)) {
-		rc = sm5602_get_iio_channel(sm, SM_DS,
-				DS_CHIP_OK, &pval.intval);
-		if (rc < 0){
-			pr_err("get chip_ok error !\n");
-			return rc;
-		}
-	}
-
-	if (pval.intval == true) {
-		rc = sm5602_get_iio_channel(sm, SM_DS,
-				DS_PAGE0_DATA, &pval.intval);
-		if (rc < 0) {
-			pr_err("get page0 error.\n");
-			return rc;
-		} else {
-			if (pval.intval == 'N') {
-				batt_id = BATTERY_VENDOR_NVT;
-			} else if (pval.intval == 'C') {
-				batt_id = BATTERY_VENDOR_GY;
-			} else if (pval.intval == 'V') {
-				batt_id = BATTERY_VENDOR_GY;
-			} else if (pval.intval == 'L') {
-				batt_id = BATTERY_VENDOR_XWD;
-			} else if (pval.intval == 'S') {
-				batt_id = BATTERY_VENDOR_XWD;
-			} else if (pval.intval == 'X') {
-				batt_id = BATTERY_VENDOR_XWD;
-			}
-		}
-	}
-	pr_err("batt_id = %d.\n",batt_id);
-
-	return batt_id;
-}
 
 static int get_battery_id(struct sm_fg_chip *sm)
 {
@@ -2279,38 +1905,13 @@ static int get_battery_id(struct sm_fg_chip *sm)
 		if(rc > BATTERY_VENDOR_START && rc < BATTERY_VENDOR_UNKNOWN) {
 			sm->batt_id = rc;
 		} else {
-			rc = get_battery_id_from_ds(sm);
-			if(rc <= BATTERY_VENDOR_START || rc >= BATTERY_VENDOR_UNKNOWN){
-				sm->batt_id = BATTERY_VENDOR_START;
-				cancel_delayed_work_sync(&sm->retry_battery_id_work);
-				schedule_delayed_work(&sm->retry_battery_id_work, 60*1000);
-			}else{
-				sm->batt_id = rc;
-				write_batt_id_to_gauge(sm, sm->batt_id);
-			}
+			sm->batt_id = BATTERY_VENDOR_START;
 		}
 	}
 	pr_err("fgauge_get_profile_id: get_battery_id = %d.\n", sm->batt_id);
 
 	return sm->batt_id;
 	/* longcheer nielianjie10 2022.11.02 fix get battery id error end*/
-}
-
-static void retry_battery_id_func(struct work_struct *work)
-{
-	struct sm_fg_chip *sm = container_of(work,
-			struct sm_fg_chip,
-			retry_battery_id_work.work);
-	int batt_id;
-
-	batt_id = get_battery_id_from_ds(sm);
-	pr_err("get battery id: %d \n", batt_id);
-
-	if(batt_id <= BATTERY_VENDOR_START || batt_id >= BATTERY_VENDOR_UNKNOWN) {
-			schedule_delayed_work(&sm->retry_battery_id_work, 60*1000);
-	} else {
-		write_batt_id_to_gauge(sm, batt_id);
-	}
 }
 
 static enum power_supply_property fg_props[] = {
@@ -2339,8 +1940,7 @@ static int fg_get_property(struct power_supply *psy, enum power_supply_property 
 					union power_supply_propval *val)
 {
 	struct sm_fg_chip *sm = power_supply_get_drvdata(psy);
-	union power_supply_propval b_val = {0,};
-	int ret;
+	int ret, err;
 	int vbat_uv;
 	static bool last_shutdown_delay;
 	static int shutdown_soc = -1;
@@ -2351,32 +1951,28 @@ static int fg_get_property(struct power_supply *psy, enum power_supply_property 
 		val->intval = fg_get_batt_status(sm);
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		if(sm->usb_present && charge_pump_work_flag) {
-			if (!sm->isln8000flag) {
-				ret = sm5602_get_iio_channel(sm, SM_CP,
-						CHARGE_PUMP_SC_BATTERY_VOLTAGE, &b_val.intval);
-				val->intval = b_val.intval * 1000;
-				break;
-			} else {
-				ret = sm5602_get_iio_channel(sm, SM_CP,
-						CHARGE_PUMP_LN_BATTERY_VOLTAGE, &b_val.intval);
-				val->intval = b_val.intval * 1000;
-				break;
-			}
-		}
 		mutex_lock(&sm->data_lock);
-		ret = fg_read_volt(sm);
+		err = 0;
+		ret = fg_read_volt(sm, &err);
 		if (ret >= 0)
 			sm->batt_volt = ret;
 		val->intval = sm->batt_volt * 1000;
 		mutex_unlock(&sm->data_lock);
+		if (err)
+			return -EIO;
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = sm->batt_present;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		mutex_lock(&sm->data_lock);
-		sm->batt_curr = fg_read_current(sm);
+		err = 0;
+		ret = fg_read_current(sm, &err);
+		if (err) {
+			mutex_unlock(&sm->data_lock);
+			return -EIO;
+		}
+		sm->batt_curr = ret;
 //		pr_err("zhushaoan: real batt_curr:%d\n", sm->batt_curr);
 		val->intval = sm->batt_curr * 1000;
 		val->intval = val->intval;
@@ -2419,7 +2015,7 @@ static int fg_get_property(struct power_supply *psy, enum power_supply_property 
 		if (sm->shutdown_delay_enable) {
 			if (val->intval == 0) {
 				sm->is_charging = is_battery_charging(sm);
-				vbat_uv = fg_read_volt(sm);
+				vbat_uv = fg_read_volt(sm, NULL);
 				pr_info("vbat_uv: %d, is_charging: %d, shutdown_delay: %d",
 					vbat_uv, sm->is_charging, sm->shutdown_delay);
 
@@ -2466,9 +2062,6 @@ static int fg_get_property(struct power_supply *psy, enum power_supply_property 
 				pr_info("shutdown_delay: %d => %d",
 					last_shutdown_delay, sm->shutdown_delay);
 				last_shutdown_delay = sm->shutdown_delay;
-				if (sm->batt_psy) {
-					power_supply_changed(sm->batt_psy);
-				}
 				if (sm->fg_psy) {
 					power_supply_changed(sm->fg_psy);
 				}
@@ -2478,7 +2071,7 @@ static int fg_get_property(struct power_supply *psy, enum power_supply_property 
 
 	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
 		val->intval = fg_get_batt_capacity_level(sm);
-		vbat_uv = fg_read_volt(sm);
+		vbat_uv = fg_read_volt(sm, NULL);
 		if ((shutdown_soc == 0) || (vbat_uv < 3000)) {
 			if(sm->u_soc <= 1) //disable shutdown when UI_SOC > 1
 				val->intval = POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL;
@@ -2492,14 +2085,17 @@ static int fg_get_property(struct power_supply *psy, enum power_supply_property 
 			val->intval = sm->fake_temp;
 			break;
 		}
+		err = 0;
 		if (sm->en_temp_in)
-			ret = fg_read_temperature(sm, TEMPERATURE_IN);
+			ret = fg_read_temperature(sm, TEMPERATURE_IN, &err);
 		else if (sm->en_temp_ex)
-			ret = fg_read_temperature(sm, TEMPERATURE_EX);
+			ret = fg_read_temperature(sm, TEMPERATURE_EX, &err);
 		else if (sm->en_temp_3rd)
-			ret = fg_read_temperature(sm, TEMPERATURE_3RD);
+			ret = fg_read_temperature(sm, TEMPERATURE_3RD, &err);
 		else
 			ret = -ENODATA;
+		if (err)
+			return -EIO;
 		mutex_lock(&sm->data_lock);
 		if (ret > 0)
 			sm->batt_temp = ret;
@@ -2621,9 +2217,9 @@ static int fg_psy_register(struct sm_fg_chip *sm)
 {
 	struct power_supply_config fg_psy_cfg = {};
 
-	//sm->fg_psy.name = "sm_bms";
-	sm->fg_psy_d.name = "bms";
-	sm->fg_psy_d.type = QTI_POWER_SUPPLY_TYPE_BMS;
+	/* Matches the supplied_to of mainline chargers such as bq25890 */
+	sm->fg_psy_d.name = "main-battery";
+	sm->fg_psy_d.type = POWER_SUPPLY_TYPE_BATTERY;
 	sm->fg_psy_d.properties = fg_props;
 	sm->fg_psy_d.num_properties = ARRAY_SIZE(fg_props);
 	sm->fg_psy_d.get_property = fg_get_property;
@@ -2641,11 +2237,6 @@ static int fg_psy_register(struct sm_fg_chip *sm)
 	}
 
 	return 0;
-}
-
-static void fg_psy_unregister(struct sm_fg_chip *sm)
-{
-	power_supply_unregister(sm->fg_psy);
 }
 
 static const u8 fg_dump_regs[] = {
@@ -2772,7 +2363,7 @@ static ssize_t fg_attr_show_batt_volt(struct device *dev,
 	struct sm_fg_chip *sm = i2c_get_clientdata(client);
 	int fcc, len;
 
-	fcc = fg_read_volt(sm);
+	fcc = fg_read_volt(sm, NULL);
 	len = snprintf(buf, 1024, "%d\n", fcc);
 
 	return len;
@@ -2931,28 +2522,9 @@ static void battery_soc_smooth_tracking_new(struct sm_fg_chip *sm)
 	static ktime_t last_change_time;
 
 	static int firstcheck = 0;
-	int change_delta = 0, rc = 0;
-	union power_supply_propval prop = {0, };
-	int charging_status = 0, charge_type = 0;
+	int change_delta = 0;
+	int charging_status = get_battery_status(sm);
 
-	if (!sm->usb_psy)
-		sm->usb_psy = power_supply_get_by_name("usb");
-	if (sm->usb_psy) {
-		rc = sm5602_get_iio_channel(sm, SM_USB, NOPMI_CHG_USB_REAL_TYPE, &prop.intval);
-		if (rc < 0) {
-			pr_err("sm could not get real type!\n");
-		}
-		charge_type = prop.intval;
-	}
-	if (!sm->batt_psy)
-		sm->batt_psy = power_supply_get_by_name("battery");
-	if (sm->batt_psy) {
-		rc = power_supply_get_property(sm->batt_psy, POWER_SUPPLY_PROP_STATUS, &prop);
-		if (rc < 0) {
-			pr_err("sm could not get status!\n");
-		}
-		charging_status = prop.intval;
-	}
 	raw_soc = sm->param.batt_raw_soc * 10;
 
 	/*Map system_soc value according to raw_soc */
@@ -2963,8 +2535,8 @@ static void battery_soc_smooth_tracking_new(struct sm_fg_chip *sm)
 		if (system_soc > 99)
 			system_soc = 99;
 	}
-	pr_info("smooth_tracking_new:charge_type:%d charging_status:%d raw_soc:%d system_soc:%d\n",
-		charge_type, charging_status, raw_soc, system_soc);
+	pr_info("smooth_tracking_new:charging_status:%d raw_soc:%d system_soc:%d\n",
+		charging_status, raw_soc, system_soc);
 	/*Get the initial value for the first time */
 	if (!firstcheck) {
 //		get_monotonic_boottime(&last_change_time);
@@ -2992,8 +2564,7 @@ static void battery_soc_smooth_tracking_new(struct sm_fg_chip *sm)
 		if (soc_changed) {
 			if ((sm->batt_curr > 0 || charging_status == POWER_SUPPLY_STATUS_CHARGING) && (system_soc > last_system_soc))
 				system_soc = last_system_soc + soc_changed;
-			else if ((sm->batt_curr < 0 || charging_status == POWER_SUPPLY_STATUS_DISCHARGING ||
-				(charging_status == POWER_SUPPLY_STATUS_CHARGING && charge_type == POWER_SUPPLY_TYPE_USB))
+			else if ((sm->batt_curr < 0 || charging_status == POWER_SUPPLY_STATUS_DISCHARGING)
 				&& (system_soc < last_system_soc))
 				system_soc = last_system_soc - soc_changed;
 			else
@@ -3028,14 +2599,14 @@ static void soc_monitor_work(struct work_struct *work)
 				soc_monitor_work.work);
 
 	/* Update battery information */
-	sm->param.batt_ma = fg_read_current(sm);
+	sm->param.batt_ma = fg_read_current(sm, NULL);
 
 	if (sm->en_temp_in)
-		sm->param.batt_temp = fg_read_temperature(sm, TEMPERATURE_IN);
+		sm->param.batt_temp = fg_read_temperature(sm, TEMPERATURE_IN, NULL);
 	else if (sm->en_temp_ex)
-		sm->param.batt_temp = fg_read_temperature(sm, TEMPERATURE_EX);
+		sm->param.batt_temp = fg_read_temperature(sm, TEMPERATURE_EX, NULL);
 	else if (sm->en_temp_3rd)
-		sm->param.batt_temp = fg_read_temperature(sm, TEMPERATURE_3RD);
+		sm->param.batt_temp = fg_read_temperature(sm, TEMPERATURE_3RD, NULL);
 
 	sm->param.batt_raw_soc = fg_read_soc(sm);
 
@@ -3134,10 +2705,8 @@ static void sm5602_table_error_check(struct sm_fg_chip *sm)
 			return;
 		}
 
-		pr_err("sm5602_table_error_check err_flag true,do reset\n", err_flag);
+		pr_err("sm5602_table_error_check err_flag true,do reset\n");
 		fg_reset(sm);
-		cancel_delayed_work_sync(&sm->retry_battery_id_work);
-		schedule_delayed_work(&sm->retry_battery_id_work, 60*1000);
 		mutex_lock(&sm->data_lock);
 		fg_reg_init(sm->client);
 		mutex_unlock(&sm->data_lock);
@@ -3153,10 +2722,6 @@ static void fg_refresh_status(struct sm_fg_chip *sm)
 	bool last_batt_ot;
 	bool last_batt_ut;
 	static int last_soc, last_temp;
-	union power_supply_propval b_val = {0,};
-	union power_supply_propval u_val = {0,};
-	int cp_vbat = 0, ret;
-
 	last_batt_inserted	= sm->batt_present;
 	last_batt_fc		= sm->batt_fc;
 	last_batt_ot		= sm->batt_ot;
@@ -3186,34 +2751,22 @@ static void fg_refresh_status(struct sm_fg_chip *sm)
 	if (sm->batt_present) {
 		sm->batt_soc = fg_read_soc(sm);
 		sm->batt_ocv = fg_read_ocv(sm);
-		sm->batt_volt = fg_read_volt(sm);
-		sm->batt_curr = fg_read_current(sm);
+		sm->batt_volt = fg_read_volt(sm, NULL);
+		sm->batt_curr = fg_read_current(sm, NULL);
 		sm->batt_soc_cycle = fg_get_cycle(sm);
 		sm->batt_rmc = fg_read_rmc(sm);
 		if (sm->en_temp_in)
-			sm->batt_temp = fg_read_temperature(sm, TEMPERATURE_IN);
+			sm->batt_temp = fg_read_temperature(sm, TEMPERATURE_IN, NULL);
 		else if (sm->en_temp_ex)
-			sm->batt_temp = fg_read_temperature(sm, TEMPERATURE_EX);
+			sm->batt_temp = fg_read_temperature(sm, TEMPERATURE_EX, NULL);
 		else if (sm->en_temp_3rd)
-			sm->batt_temp = fg_read_temperature(sm, TEMPERATURE_3RD);
+			sm->batt_temp = fg_read_temperature(sm, TEMPERATURE_3RD, NULL);
 		else
 			sm->batt_temp = -ENODATA;
 		fg_cal_carc(sm);
 
-		if(sm->usb_present && charge_pump_work_flag) {
-			if (!sm->isln8000flag) {
-				ret = sm5602_get_iio_channel(sm, SM_CP,
-						CHARGE_PUMP_SC_BATTERY_VOLTAGE, &b_val.intval);
-				cp_vbat = b_val.intval;
-			} else {
-				ret = sm5602_get_iio_channel(sm, SM_CP,
-						CHARGE_PUMP_LN_BATTERY_VOLTAGE, &b_val.intval);
-				cp_vbat = b_val.intval;
-			}
-		}
-
-		fg_dbg(PR_OEM,"RSOC:%d, Volt:%d, CP_Volt:%d, Current:%d, Temperature:%d, OCV:%d\n",
-			sm->batt_soc, sm->batt_volt, cp_vbat, sm->batt_curr, sm->batt_temp, sm->batt_ocv);
+		fg_dbg(PR_OEM,"RSOC:%d, Volt:%d, Current:%d, Temperature:%d, OCV:%d\n",
+			sm->batt_soc, sm->batt_volt, sm->batt_curr, sm->batt_temp, sm->batt_ocv);
 
 		fg_dbg(PR_OEM,"RM:%d,FC:%d,FAST:%d CC:%d",
 				sm->batt_rmc,sm->batt_fcc, sm->fast_mode, sm->batt_soc_cycle);
@@ -3221,8 +2774,6 @@ static void fg_refresh_status(struct sm_fg_chip *sm)
 		if ((last_soc != sm->batt_soc) || (last_temp != sm->batt_temp)) {
 			if (sm->fg_psy)
 				power_supply_changed(sm->fg_psy);
-			if (sm->batt_psy)
-				power_supply_changed(sm->batt_psy);
 		}
 
 		last_soc = sm->batt_soc;
@@ -3232,15 +2783,7 @@ static void fg_refresh_status(struct sm_fg_chip *sm)
 		sm->param.batt_raw_soc = sm->batt_soc;
 
 
-		if (!sm->usb_psy)
-			sm->usb_psy = power_supply_get_by_name("usb");
-		if (sm->usb_psy) {
-			ret = power_supply_get_property(sm->usb_psy, POWER_SUPPLY_PROP_ONLINE, &u_val);
-			if (ret < 0) {
-				pr_err("sm could not get real type!\n");
-			}
-		}
-		if(!u_val.intval){
+		if (!sm->usb_present) {
 			/*check vbat when reach power-off threshold*/
 			if(!sm->low_battery_power){
 				if((sm->batt_soc < 10 && sm->batt_volt < 3400) && (!sm->start_low_battery_check))
@@ -3274,128 +2817,14 @@ static void fg_refresh_status(struct sm_fg_chip *sm)
 
 }
 
-#define SM5602_FFC_TERM_WAM_TEMP		350
-#define SM5602_COLD_TEMP_TERM			0
-#define SM5602_FFC_FULL_FV				8940
-#define SM5602_NOR_FULL_FV				8880
-#define BAT_FULL_CHECK_TIME				1
-
 static int fg_check_full_status(struct sm_fg_chip *sm)
 {
-	union power_supply_propval prop = {0, };
-	static int last_term, full_check;
-	int term_curr = 0, full_volt, rc;
-	int interval = MONITOR_WORK_10S;
-
-
-	if (!sm->usb_psy)
-		return interval;
-
-	if (!sm->chg_dis_votable)
-		sm->chg_dis_votable = find_votable("CHG_DISABLE");
-
-	if (!sm->fv_votable)
-		sm->fv_votable = find_votable("BBC_FV");
-
-	rc = power_supply_get_property(sm->usb_psy,
-		POWER_SUPPLY_PROP_PRESENT, &prop);
-	if (!prop.intval) {
-		vote(sm->chg_dis_votable, BMS_FC_VOTER, false, 0);
-		sm->batt_sw_fc = false;
-		full_check = 0;
-		return interval;
-	}
-
-	if (sm->fast_mode) {
-		interval = MONITOR_WORK_1S;
-	} else {
-		if (sm->batt_temp < SM5602_COLD_TEMP_TERM) {
-		} else
-		if (sm->usb_present)
-			interval = MONITOR_WORK_5S;
-		else
-			interval = MONITOR_WORK_10S;
-	}
-	full_volt = get_effective_result(sm->fv_votable) / 1000 - 20;
-
-	fg_dbg(PR_OEM,"term:%d, full_volt:%d, usb_present:%d, batt_sw_fc:%d",
-			term_curr, full_volt, sm->usb_present, sm->batt_sw_fc);
-
-	if (sm->usb_present && sm->batt_soc == SM_RAW_SOC_FULL && sm->batt_volt > full_volt &&
-			sm->batt_curr < 0 && (sm->batt_curr > term_curr * (-1)) &&
-			!sm->batt_sw_fc) {
-		full_check++;
-		pr_err("full_check:%d\n", full_check);
-		if (full_check > BAT_FULL_CHECK_TIME) {
-			sm->batt_sw_fc = true;
-			vote(sm->chg_dis_votable, BMS_FC_VOTER, true, 0);
-			pr_err("detect charge termination sm->batt_sw_fc:%d\n", sm->batt_sw_fc);
-		}
+	if (sm->fast_mode)
 		return MONITOR_WORK_1S;
-	} else {
-		full_check = 0;
-	}
+	if (sm->usb_present && sm->batt_temp >= 0)
+		return MONITOR_WORK_5S;
 
-	if (term_curr == last_term)
-		return interval;
-
-	if (!sm->bbc_psy)
-		sm->bbc_psy = power_supply_get_by_name("bbc");
-	if (sm->bbc_psy) {
-		prop.intval = term_curr;
-		pr_err("sm dymanic set term curr:%d\n", term_curr);
-		/*rc = power_supply_get_property(sm->bbc_psy,
-			POWER_SUPPLY_PROP_TERMINATION_CURRENT, &prop);
-		if (rc < 0) {
-			pr_err("sm could not set termi current!\n");
-			return interval;
-		}*/
-	}
-	last_term = term_curr;
-
-	return interval;
-}
-
-#define BAT_WARM_TEMP				48
-
-static int fg_check_recharge_status(struct sm_fg_chip *sm)
-{
-	int rc;
-	union power_supply_propval prop = {0, };
-
-	if (!sm->batt_psy) {
-		sm->batt_psy = power_supply_get_by_name("battery");
-		if (!sm->batt_psy) {
-			return 0;
-		}
-	}
-	if (!sm->chg_dis_votable)
-		sm->chg_dis_votable = find_votable("CHG_DISABLE");
-
-	rc = power_supply_get_property(sm->batt_psy,
-			POWER_SUPPLY_PROP_HEALTH, &prop);
-	sm->health = prop.intval;
-	rc = power_supply_get_property(sm->batt_psy,
-			POWER_SUPPLY_PROP_STATUS, &prop);
-	sm->charge_status = prop.intval;
-
-	if ((sm->batt_soc <= SM_RECHARGE_SOC) && (sm->charge_status == POWER_SUPPLY_STATUS_FULL) &&
-			(sm->batt_temp < BAT_WARM_TEMP)) {
-		sm->batt_sw_fc = false;
-		prop.intval = true;
-		vote(sm->chg_dis_votable, BMS_FC_VOTER, true, 0);
-		msleep(200);
-		vote(sm->chg_dis_votable, BMS_FC_VOTER, false, 0);
-		pr_err("force recharging!\n");
-		/*rc = power_supply_get_property(sm->batt_psy,
-				POWER_SUPPLY_PROP_FORCE_RECHARGE, &prop);
-		if (rc < 0) {
-			pr_err("sm could not set force recharging!\n");
-			return rc;
-		}*/
-	}
-
-	return 0;
+	return MONITOR_WORK_10S;
 }
 
 //static unsigned int poll_interval = 60;
@@ -3409,9 +2838,9 @@ static void fg_monitor_workfunc(struct work_struct *work)
 	fg_init(sm->client);
 	mutex_unlock(&sm->data_lock);
 
+	sm->usb_present = power_supply_am_i_supplied(sm->fg_psy) > 0;
 	fg_refresh_status(sm);
 	interval = fg_check_full_status(sm);
-	fg_check_recharge_status(sm);
 
 	if (interval > 0) {
 		//set_timer_slack(&sm->monitor_work.timer, poll_interval * HZ / 4);
@@ -3430,22 +2859,6 @@ static void fg_delay_soc_zero_workfunc(struct work_struct *work)
 	pr_info("Disable  delay soc zero work : en_delay_soc_zero : [%x]\n", sm->en_delay_soc_zero);
 }
 #endif
-
-void start_fg_monitor_work(struct power_supply *psy)
-{
-	struct sm_fg_chip *sm = power_supply_get_drvdata(psy);
-	pr_err("start_fg_monitor_work");
-	schedule_delayed_work(&sm->monitor_work, 0);
-}
-EXPORT_SYMBOL(start_fg_monitor_work);
-
-void stop_fg_monitor_work(struct power_supply *psy)
-{
-	struct sm_fg_chip *sm = power_supply_get_drvdata(psy);
-	pr_err("stop_fg_monitor_work");
-	cancel_delayed_work(&sm->monitor_work);
-}
-EXPORT_SYMBOL(stop_fg_monitor_work);
 
 #define COMMON_PARAM_MASK		0xFF00
 #define COMMON_PARAM_SHIFT		8
@@ -3503,8 +2916,6 @@ static bool fg_check_reg_init_need(struct i2c_client *client)
 						}
 					}
 				}
-				cancel_delayed_work_sync(&sm->retry_battery_id_work);
-				schedule_delayed_work(&sm->retry_battery_id_work, 60*1000);
 				// Step3. If Step1 was charging-on, turn on charger.
 
 				pr_info("SM_FG_REG_FG_OP_STATUS : 0x%x , return TRUE init need because diff_ver SW reset!!!!\n", data);
@@ -5184,27 +4595,6 @@ bool hal_fg_init(struct i2c_client *client)
 	return true;
 }
 
-static int sm5602_get_psy(struct sm_fg_chip *sm)
-{
-
-	if (sm->usb_psy && sm->batt_psy)
-		return 0;
-
-	sm->usb_psy = power_supply_get_by_name("usb");
-	if (!sm->usb_psy) {
-		pr_err("USB supply not found, defer probe\n");
-		return -EINVAL;
-	}
-
-	sm->batt_psy = power_supply_get_by_name("battery");
-	if (!sm->batt_psy) {
-		pr_err("bms supply not found, defer probe\n");
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
 //20220108 : W/A for over 60degree
 static void overtemp_delay_work(struct work_struct *work)
 {
@@ -5233,7 +4623,7 @@ static void LowBatteryChecKFunc(struct work_struct *work)
 		if(sm->batt_soc < 10 && sm->batt_volt < 3400){
 			low_soc_counter++;
 		}
-		sm->batt_volt = fg_read_volt(sm);
+		sm->batt_volt = fg_read_volt(sm, NULL);
 		sm->batt_soc = fg_read_soc(sm);
 		msleep(1000);
 	}
@@ -5249,255 +4639,13 @@ static void LowBatteryChecKFunc(struct work_struct *work)
 
 	return;
 }
-static int sm5602_notifier_call(struct notifier_block *nb,
-		unsigned long ev, void *v)
-{
-	struct power_supply *psy = v;
-	struct sm_fg_chip *sm = container_of(nb, struct sm_fg_chip, nb);
-	union power_supply_propval pval = {0, };
-	int rc;
-
-	if (ev != PSY_EVENT_PROP_CHANGED)
-		return NOTIFY_OK;
-
-	rc = sm5602_get_psy(sm);
-	if (rc < 0) {
-		return NOTIFY_OK;
-	}
-
-	//if (strcmp(psy->desc->name, "usb") != 0)
-	if (strcmp(psy->desc->name, "usb") != 0)
-		return NOTIFY_OK;
-
-	if (sm->usb_psy) {
-		rc = power_supply_get_property(sm->usb_psy,
-			POWER_SUPPLY_PROP_PRESENT, &pval);
-
-		if (rc < 0) {
-			pr_err("failed get usb present\n");
-			return -EINVAL;
-		}
-		if (pval.intval) {
-			sm->usb_present = true;
-			pm_stay_awake(sm->dev);
-		} else {
-			sm->batt_sw_fc = false;
-			sm->usb_present = false;
-			pm_relax(sm->dev);
-		}
-        }
-
-        return NOTIFY_OK;
-}
-
-static int sm5602_iio_read_raw(struct iio_dev *indio_dev,
-		struct iio_chan_spec const *chan, int *val1,
-		int *val2, long mask)
-{
-	struct sm_fg_chip *sm = iio_priv(indio_dev);
-	int rc = 0;
-
-	*val1 = 0;
-
-	switch (chan->channel) {
-	case PSY_IIO_SHUTDOWN_DELAY:
-		*val1 = sm->shutdown_delay;
-		break;
-	case PSY_IIO_RESISTANCE:
-		*val1 = 0;
-		break;
-	case PSY_IIO_RESISTANCE_ID:
-		*val1 = get_battery_id(sm);
-		break;
-	case PSY_IIO_SOC_DECIMAL:
-		*val1 = fg_get_soc_decimal(sm);
-		break;
-	case PSY_IIO_SOC_DECIMAL_RATE:
-		*val1 = fg_get_soc_decimal_rate(sm);
-		break;
-	case PSY_IIO_FASTCHARGE_MODE:
-		*val1 = sm->fast_mode;
-		break;
-	case PSY_IIO_BATTERY_TYPE:
-		switch (get_battery_id(sm)) {
-			case BATTERY_VENDOR_NVT:
-				*val1 = 3;		//"M376-NVT-5000mAh";
-				break;
-			case BATTERY_VENDOR_GY:
-				*val1 = 1;		//"M376-GuanYu-5000mAh";
-				break;
-			case BATTERY_VENDOR_XWD:
-				*val1 = 2;		//"M376-Sunwoda-5000mAh";
-				break;
-			default:
-				*val1 = 0;		//"M376-unknown-5000mAh";
-				break;
-		}
-		break;
-
-	case PSY_IIO_SOH:
-		*val1 = 100;
-		break;
-	case PSY_IIO_BATT_ID:
-		*val1 = read_batt_id_from_gauge(sm);
-		break;
-	default:
-		pr_info("Unsupported sm5602 IIO chan %d\n", chan->channel);
-		rc = -EINVAL;
-		break;
-	}
-
-	if (rc < 0) {
-		pr_err("Couldn't read IIO channel %d, rc = %d\n",
-			chan->channel, rc);
-		return rc;
-	}
-
-	return IIO_VAL_INT;
-}
-
-static int sm5602_iio_write_raw(struct iio_dev *indio_dev,
-		struct iio_chan_spec const *chan, int val1,
-		int val2, long mask)
-{
-	struct sm_fg_chip *sm = iio_priv(indio_dev);
-	int rc = 0;
-
-	switch (chan->channel) {
-	case PSY_IIO_FASTCHARGE_MODE:
-		fg_set_fastcharge_mode(sm, !!val1);
-		break;
-	case PSY_IIO_FG_MONITOR_WORK:
-		if(!!val1) {
-			pr_info("start_fg_monitor_work. \n");
-			start_fg_monitor_work(sm->fg_psy);
-		} else {
-			pr_info("stop_fg_monitor_work. \n");
-			stop_fg_monitor_work(sm->fg_psy);
-		}
-		break;
-
-	default:
-		pr_err("Unsupported SM5602 IIO chan %d\n", chan->channel);
-		rc = -EINVAL;
-		break;
-	}
-	if (rc < 0)
-		pr_err("Couldn't write IIO channel %d, rc = %d\n",
-			chan->channel, rc);
-	return rc;
-}
-
-static int sm5602_iio_of_xlate(struct iio_dev *indio_dev,
-				const struct of_phandle_args *iiospec)
-{
-	struct sm_fg_chip *sm = iio_priv(indio_dev);
-	struct iio_chan_spec *iio_chan = sm->iio_chan;
-	int i;
-
-	for (i = 0; i < ARRAY_SIZE(sm5602_iio_psy_channels);
-					i++, iio_chan++)
-		if (iio_chan->channel == iiospec->args[0])
-			return i;
-
-	return -EINVAL;
-}
-
-static const struct iio_info sm5602_iio_info = {
-	.read_raw	= sm5602_iio_read_raw,
-	.write_raw	= sm5602_iio_write_raw,
-	.of_xlate	= sm5602_iio_of_xlate,
-};
-
-static int sm5602_init_iio_psy(struct sm_fg_chip *chip)
-{
-	struct iio_dev *indio_dev = chip->indio_dev;
-	struct iio_chan_spec *chan = NULL;
-	int num_iio_channels = ARRAY_SIZE(sm5602_iio_psy_channels);
-	int rc = 0, i = 0;
-
-	pr_info("sm5602_init_iio_psy start\n");
-	chip->iio_chan = devm_kcalloc(chip->dev, num_iio_channels,
-				sizeof(*chip->iio_chan), GFP_KERNEL);
-	if (!chip->iio_chan)
-		return -ENOMEM;
-
-	chip->int_iio_chans = devm_kcalloc(chip->dev,
-				num_iio_channels,
-				sizeof(*chip->int_iio_chans),
-				GFP_KERNEL);
-
-	if (!chip->int_iio_chans)
-		return -ENOMEM;
-
-	indio_dev->info = &sm5602_iio_info;
-	indio_dev->dev.parent = chip->dev;
-	indio_dev->dev.of_node = chip->dev->of_node;
-	indio_dev->modes = INDIO_DIRECT_MODE;
-	indio_dev->channels = chip->iio_chan;
-	indio_dev->num_channels = num_iio_channels;
-	indio_dev->name = "sm5602";
-
-	for (i = 0; i < num_iio_channels; i++) {
-		chip->int_iio_chans[i].indio_dev = indio_dev;
-		chan = &chip->iio_chan[i];
-		chip->int_iio_chans[i].channel = chan;
-		chan->address = i;
-		chan->channel = sm5602_iio_psy_channels[i].channel_num;
-		chan->type = sm5602_iio_psy_channels[i].type;
-		chan->datasheet_name =
-			sm5602_iio_psy_channels[i].datasheet_name;
-		chan->extend_name =
-			sm5602_iio_psy_channels[i].datasheet_name;
-		chan->info_mask_separate =
-			sm5602_iio_psy_channels[i].info_mask;
-	}
-
-	rc = devm_iio_device_register(chip->dev, indio_dev);
-
-	if (rc)
-		pr_err("Failed to register SM5602 IIO device, rc=%d\n", rc);
-
-	pr_info("battery IIO device, rc=%d\n", rc);
-
-	return rc;
-}
-
-static int sm5602_ext_init_iio_psy(struct sm_fg_chip *sm)
-{
-	if (!sm)
-		return -ENOMEM;
-
-	pr_err("ds_iio_init start\n");
-	sm->ds_iio = devm_kcalloc(sm->dev,
-		ARRAY_SIZE(ds_iio_chan_name), sizeof(*sm->ds_iio), GFP_KERNEL);
-	if (!sm->ds_iio)
-		return -ENOMEM;
-	sm->nopmi_chg_iio = devm_kcalloc(sm->dev,
-		ARRAY_SIZE(nopmi_chg_iio_chan_name), sizeof(*sm->nopmi_chg_iio), GFP_KERNEL);
-	if (!sm->nopmi_chg_iio)
-		return -ENOMEM;
-	sm->cp_iio = devm_kcalloc(sm->dev,
-		ARRAY_SIZE(cp_iio_chan_name), sizeof(*sm->cp_iio), GFP_KERNEL);
-	if (!sm->cp_iio)
-		return -ENOMEM;
-	sm->main_iio = devm_kcalloc(sm->dev,
-		ARRAY_SIZE(main_iio_chan_name), sizeof(*sm->main_iio), GFP_KERNEL);
-	if (!sm->main_iio)
-		return -ENOMEM;
-	pr_err("ds_iio_init end\n");
-
-	return 0;
-}
-
 static int sm_fg_probe(struct i2c_client *client,
 		const struct i2c_device_id *id)
 {
 
 	int ret = 0;
 	struct sm_fg_chip *sm;
-	struct iio_dev *indio_dev = NULL;
-	static probe_cnt = 0;
+	static int probe_cnt = 0;
 
 	if (probe_cnt == 0) {
 		pr_err("%s enter !\n",__func__);
@@ -5506,16 +4654,10 @@ static int sm_fg_probe(struct i2c_client *client,
 
 	probe_cnt ++;
 
-	indio_dev = devm_iio_device_alloc(&client->dev, sizeof(*sm));
-
-	if (!indio_dev){
-		pr_err("Failed to allocate memory\n");
-		fg_err("Failed to allocate memory\n");
+	sm = devm_kzalloc(&client->dev, sizeof(*sm), GFP_KERNEL);
+	if (!sm)
 		return -ENOMEM;
-	}
 
-	sm = iio_priv(indio_dev);
-	sm->indio_dev = indio_dev;
 	sm->dev = &client->dev;
 	sm->client = client;
 	sm->chip = id->driver_data;
@@ -5534,12 +4676,6 @@ static int sm_fg_probe(struct i2c_client *client,
 	sm->en_delay_soc_zero = 0;
 #endif
 
-#if IS_ENABLED(CONFIG_BATT_VERIFY_BY_DS28E16)
-	sm5602_ext_init_iio_psy(sm);
-	if (!is_ds_chan_valid(sm, 0)) {
-		return -EPROBE_DEFER;
-	}
-#endif
 	pr_err("really start, probe_cnt = %d \n", probe_cnt);
 
 	memcpy(sm->regs, sm5602_regs, NUM_REGS);
@@ -5552,7 +4688,6 @@ static int sm_fg_probe(struct i2c_client *client,
 #ifdef DELAY_SOC_ZERO
 	INIT_DELAYED_WORK(&sm->delay_soc_zero_work, fg_delay_soc_zero_workfunc);
 #endif
-	INIT_DELAYED_WORK(&sm->retry_battery_id_work, retry_battery_id_func);
 
 	if(true != fg_check_device_id(client))
 	{
@@ -5617,22 +4752,9 @@ static int sm_fg_probe(struct i2c_client *client,
 #endif
 	//fg_irq_thread(client->irq, sm); // if IRQF_TRIGGER_FALLING or IRQF_TRIGGER_RISING is needed, enable initial irq.
 
-	sm->nb.notifier_call = sm5602_notifier_call;
-	ret = power_supply_reg_notifier(&sm->nb);
-	if (ret < 0) {
-		pr_err("Couldn't register psy notifier rc = %d\n", ret);
-		fg_err("Couldn't register psy notifier rc = %d\n", ret);
-		return ret;
-	}
-
-	fg_psy_register(sm);
-
-	ret = sm5602_init_iio_psy(sm);
-	if (ret < 0) {
-		pr_err("Failed to initialize sm5602 IIO PSY, ret=%d\n", ret);
-		fg_err("Failed to initialize sm5602 IIO PSY, ret=%d\n", ret);
+	ret = fg_psy_register(sm);
+	if (ret < 0)
 		goto err_free;
-	}
 
 	create_debugfs_entry(sm);
 
@@ -5664,20 +4786,17 @@ err_free:
 }
 
 
-static int sm_fg_remove(struct i2c_client *client)
+static void sm_fg_remove(struct i2c_client *client)
 {
 	struct sm_fg_chip *sm = i2c_get_clientdata(client);
 
 	cancel_delayed_work_sync(&sm->monitor_work);
 	cancel_delayed_work_sync(&sm->LowBatteryCheckWork);
-	cancel_delayed_work_sync(&sm->retry_battery_id_work);
 	//cancel_delayed_work_sync(&sm->soc_monitor_work);
 
 	//longcheer nielianjie10 2023.01.11 fix soc jump as low temperature
 	pr_info("mode change to shutdown mode\n");
 	fg_write_word(sm, FG_REG_RS_2, sm->rs_value[2]);
-
-	fg_psy_unregister(sm);
 
 	mutex_destroy(&sm->data_lock);
 	mutex_destroy(&sm->i2c_rw_lock);
@@ -5685,8 +4804,6 @@ static int sm_fg_remove(struct i2c_client *client)
 	debugfs_remove_recursive(sm->debug_root);
 
 	sysfs_remove_group(&sm->dev->kobj, &fg_attr_group);
-	return 0;
-
 }
 
 static void sm_fg_shutdown(struct i2c_client *client)
