@@ -1606,7 +1606,12 @@ static const struct msm_pingroup blair_groups[] = {
 };
 
 static const int blair_reserved_gpios[] = {
-	13, 14, 15, 16, 45, 46, 56, 57, -1
+	13, 14, 15, 16,
+#ifndef CONFIG_TARGET_PRODUCT_GEMSTONE
+	/* gemstone drives its IR LED through QUP0 SE2 on these */
+	45, 46, 56, 57,
+#endif
+	-1
 };
 
 static const struct msm_gpio_wakeirq_map blair_mpm_map[] = {
