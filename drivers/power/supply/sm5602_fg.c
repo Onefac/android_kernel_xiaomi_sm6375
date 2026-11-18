@@ -2230,6 +2230,7 @@ static int fg_psy_register(struct sm_fg_chip *sm)
 	fg_psy_cfg.drv_data = sm;
 	fg_psy_cfg.num_supplicants = 0;
 
+	fg_psy_cfg.of_node = sm->dev->of_node;
 	sm->fg_psy = devm_power_supply_register(sm->dev, &sm->fg_psy_d, &fg_psy_cfg);
 	if (IS_ERR(sm->fg_psy)) {
 		pr_err("Failed to register fg_psy");
