@@ -131,6 +131,7 @@ struct bq25890_device {
 	bool force_hiz;
 	u32 pump_express_vbus_max;
 	u32 iinlim_percentage;
+	int supplier_iinlim; /* uA, from a Type-C / USB PD supplier, 0 = none */
 	enum bq25890_chip_version chip_version;
 	struct bq25890_init_data init_data;
 	struct bq25890_state state;
@@ -744,6 +745,23 @@ static int bq25890_charger_get_scaled_iinlim_regval(struct bq25890_device *bq,
 	return bq25890_find_idx(iinlim_ua, TBL_IINLIM);
 }
 
+/*
+ * Input source detection only knows BC1.2: let a Type-C / USB PD supplier
+ * (TCPM) override it with the contract current. The chip redoes detection on
+ * replug, so this is re-applied from the interrupt handler too.
+ */
+static void bq25890_apply_supplier_iinlim(struct bq25890_device *bq)
+{
+	int regval;
+
+	if (!bq->supplier_iinlim)
+		return;
+
+	regval = bq25890_charger_get_scaled_iinlim_regval(bq, bq->supplier_iinlim);
+	if (bq25890_field_read(bq, F_IINLIM) != regval)
+		bq25890_field_write(bq, F_IINLIM, regval);
+}
+
 /* On the BQ25892 try to get charger-type info from our supplier */
 static void bq25890_charger_external_power_changed(struct power_supply *psy)
 {
@@ -751,8 +769,14 @@ static void bq25890_charger_external_power_changed(struct power_supply *psy)
 	union power_supply_propval val;
 	int input_current_limit, ret;
 
-	if (bq->chip_version != BQ25892)
+	if (bq->chip_version != BQ25892) {
+		ret = power_supply_get_property_from_supplier(psy,
+						POWER_SUPPLY_PROP_CURRENT_MAX, &val);
+		/* 0 = no PD contract and default Rp: keep the BC1.2 result */
+		bq->supplier_iinlim = ret ? 0 : val.intval;
+		bq25890_apply_supplier_iinlim(bq);
 		return;
+	}
 
 	ret = power_supply_get_property_from_supplier(psy,
 						      POWER_SUPPLY_PROP_USB_TYPE,
@@ -868,6 +892,9 @@ static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
 	ret = bq25890_get_chip_state(bq, &new_state);
 	if (ret < 0)
 		return IRQ_NONE;
+
+	if (new_state.online)
+		bq25890_apply_supplier_iinlim(bq);
 
 	if (!memcmp(&bq->state, &new_state, sizeof(new_state)))
 		return IRQ_NONE;
@@ -1067,7 +1094,10 @@ static const struct power_supply_desc bq25890_power_supply_desc = {
 
 static int bq25890_power_supply_init(struct bq25890_device *bq)
 {
-	struct power_supply_config psy_cfg = { .drv_data = bq, };
+	struct power_supply_config psy_cfg = {
+		.drv_data = bq,
+		.of_node = bq->dev->of_node,
+	};
 
 	/* Get ID for the device */
 	mutex_lock(&bq25890_id_mutex);
