@@ -204,7 +204,7 @@ static int wl2866d_regulator_is_enabled(struct regulator_dev *rdev)
 	int rc;
 	if (*wl2866d_reg->suspended)
 		return wl2866d_reg->reg_enabled;
-	rc = wl2866d_read(wl2866d_reg->regmap, wl2866d_reg->addr, &en_value, 1);
+	rc = wl2866d_read(wl2866d_reg->regmap, WL2866D_ENABLE_REG, &en_value, 1);
 	if (rc < 0) {
 		wl2866d_err(wl2866d_reg, "failed to read enable reg rc = %d\n",
 			    rc);
