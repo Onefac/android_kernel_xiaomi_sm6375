@@ -227,7 +227,7 @@ enum print_reason {
 	PR_DEBUG		= BIT(3),
 };
 
-static int debug_mask = PR_OEM;
+static int debug_mask;
 module_param_named(debug_mask, debug_mask, int, 0600);
 
 #define fg_dbg(reason, fmt, ...)                        \
@@ -2535,7 +2535,7 @@ static void battery_soc_smooth_tracking_new(struct sm_fg_chip *sm)
 		if (system_soc > 99)
 			system_soc = 99;
 	}
-	pr_info("smooth_tracking_new:charging_status:%d raw_soc:%d system_soc:%d\n",
+	pr_debug("smooth_tracking_new:charging_status:%d raw_soc:%d system_soc:%d\n",
 		charging_status, raw_soc, system_soc);
 	/*Get the initial value for the first time */
 	if (!firstcheck) {
