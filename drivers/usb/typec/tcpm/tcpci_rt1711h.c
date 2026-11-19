@@ -150,6 +150,18 @@ static int rt1711h_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata,
 	if (chip->src_en == src)
 		return 0;
 
+	/*
+	 * The VBUS supply (a charger boost) may need our power supply to probe,
+	 * so only look it up once we are about to source.
+	 */
+	if (!chip->vbus) {
+		struct regulator *vbus = devm_regulator_get(chip->dev, "vbus");
+
+		if (IS_ERR(vbus))
+			return PTR_ERR(vbus);
+		chip->vbus = vbus;
+	}
+
 	if (src)
 		ret = regulator_enable(chip->vbus);
 	else
@@ -329,10 +341,6 @@ static int rt1711h_probe(struct i2c_client *client,
 	ret = rt1711h_write16(chip, TCPC_ALERT_MASK, 0);
 	if (ret < 0)
 		return ret;
-
-	chip->vbus = devm_regulator_get(&client->dev, "vbus");
-	if (IS_ERR(chip->vbus))
-		return PTR_ERR(chip->vbus);
 
 	chip->data.init = rt1711h_init;
 	chip->data.set_vbus = rt1711h_set_vbus;
