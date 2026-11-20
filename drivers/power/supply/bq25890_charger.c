@@ -119,12 +119,14 @@ struct bq25890_device {
 	struct notifier_block usb_nb;
 	struct work_struct usb_work;
 	struct delayed_work pump_express_work;
+	struct delayed_work vindpm_work;
 	unsigned long usb_event;
 
 	struct regmap *rmap;
 	struct regmap_field *rmap_fields[F_MAX_FIELDS];
 
 	bool skip_reset;
+	bool track_vindpm;
 	bool read_back_init_data;
 	bool force_hiz;
 	u32 pump_express_vbus_max;
@@ -816,6 +818,47 @@ static int bq25890_get_chip_state(struct bq25890_device *bq,
 	return 0;
 }
 
+/*
+ * The SC89890H collapses weak sources with the default VBUS-relative VINDPM:
+ * use an absolute VINDPM following VBAT like the stock driver does.
+ */
+static void bq25890_vindpm_work(struct work_struct *data)
+{
+	struct bq25890_device *bq =
+		container_of(data, struct bq25890_device, vindpm_work.work);
+	int vbat, vindpm;
+
+	mutex_lock(&bq->lock);
+	if (!bq->state.online)
+		goto unlock;
+
+	vbat = bq25890_field_read(bq, F_BATV);
+	if (vbat < 0)
+		goto requeue;
+
+	/* converted_val = 2.304V + ADC_val * 20mV (table 10.3.15) */
+	vbat = 2304000 + vbat * 20000;
+	if (vbat <= 4000000)
+		vindpm = 4400000;
+	else if (vbat <= 4300000)
+		vindpm = 4600000;
+	else
+		vindpm = 4800000;
+
+	bq25890_field_write(bq, F_FORCE_VINDPM, 1);
+	bq25890_field_write(bq, F_VINDPM, bq25890_find_idx(vindpm, TBL_VBUSV));
+requeue:
+	queue_delayed_work(system_power_efficient_wq, &bq->vindpm_work, 10 * HZ);
+unlock:
+	mutex_unlock(&bq->lock);
+}
+
+static void bq25890_start_vindpm_work(struct bq25890_device *bq)
+{
+	if (bq->track_vindpm && bq->state.online)
+		queue_delayed_work(system_power_efficient_wq, &bq->vindpm_work, 0);
+}
+
 static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
 {
 	bool adc_conv_rate, new_adc_conv_rate;
@@ -851,6 +894,7 @@ static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
 	}
 
 	bq->state = new_state;
+	bq25890_start_vindpm_work(bq);
 	power_supply_changed(bq->charger);
 
 	return IRQ_HANDLED;
@@ -1305,6 +1349,7 @@ static int bq25890_get_chip_version(struct bq25890_device *bq)
 	 */
 	case SC89890H_ID:
 		bq->chip_version = BQ25890;
+		bq->track_vindpm = id == SC89890H_ID;
 		break;
 
 	/* BQ25892 and BQ25896 share same ID 0 */
@@ -1461,6 +1506,7 @@ static void bq25890_non_devm_cleanup(void *data)
 	struct bq25890_device *bq = data;
 
 	cancel_delayed_work_sync(&bq->pump_express_work);
+	cancel_delayed_work_sync(&bq->vindpm_work);
 
 	if (bq->id >= 0) {
 		mutex_lock(&bq25890_id_mutex);
@@ -1485,6 +1531,7 @@ static int bq25890_probe(struct i2c_client *client)
 
 	mutex_init(&bq->lock);
 	INIT_DELAYED_WORK(&bq->pump_express_work, bq25890_pump_express_work);
+	INIT_DELAYED_WORK(&bq->vindpm_work, bq25890_vindpm_work);
 
 	bq->rmap = devm_regmap_init_i2c(client, &bq25890_regmap_config);
 	if (IS_ERR(bq->rmap))
@@ -1553,6 +1600,8 @@ static int bq25890_probe(struct i2c_client *client)
 		bq->usb_nb.notifier_call = bq25890_usb_notifier;
 		usb_register_notifier(bq->usb_phy, &bq->usb_nb);
 	}
+
+	bq25890_start_vindpm_work(bq);
 
 	return 0;
 }
@@ -1623,6 +1672,8 @@ static int bq25890_resume(struct device *dev)
 		if (ret < 0)
 			goto unlock;
 	}
+
+	bq25890_start_vindpm_work(bq);
 
 	/* signal userspace, maybe state changed while suspended */
 	power_supply_changed(bq->charger);
