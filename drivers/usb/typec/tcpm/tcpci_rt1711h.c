@@ -267,6 +267,39 @@ static int rt1711h_start_drp_toggling(struct tcpci *tcpci,
 	return 0;
 }
 
+/*
+ * Toggling stops as soon as something is seen on CC, including the Ra of an
+ * e-marked cable while presenting Rp. TCPM only leaves TOGGLING for a real
+ * partner (Rp as sink, Rd or Ra/Ra as source) and never restarts it, so look
+ * for a connection again ourselves when there is none.
+ */
+static bool rt1711h_cc_has_partner(u8 status)
+{
+	u8 cc1 = (status >> TCPC_CC_STATUS_CC1_SHIFT) & TCPC_CC_STATUS_CC1_MASK;
+	u8 cc2 = (status >> TCPC_CC_STATUS_CC2_SHIFT) & TCPC_CC_STATUS_CC2_MASK;
+
+	/* Presenting Rd: any non-zero level is Rp */
+	if (status & TCPC_CC_STATUS_TERM)
+		return cc1 || cc2;
+
+	/* Presenting Rp: 1 = Ra, 2 = Rd */
+	return cc1 == 2 || cc2 == 2 || (cc1 == 1 && cc2 == 1);
+}
+
+static void rt1711h_restart_drp_toggling(struct rt1711h_chip *chip, u8 status)
+{
+	u8 role;
+
+	if (rt1711h_cc_has_partner(status))
+		return;
+
+	if (rt1711h_read8(chip, TCPC_ROLE_CTRL, &role) < 0 ||
+	    !(role & TCPC_ROLE_CTRL_DRP))
+		return;
+
+	rt1711h_write8(chip, TCPC_COMMAND, TCPC_CMD_LOOK4CONNECTION);
+}
+
 static irqreturn_t rt1711h_irq(int irq, void *dev_id)
 {
 	int ret;
@@ -286,10 +319,12 @@ static irqreturn_t rt1711h_irq(int irq, void *dev_id)
 		if (ret < 0)
 			goto out;
 		/* Clear cc change event triggered by starting toggling */
-		if (status & TCPC_CC_STATUS_TOGGLING)
+		if (status & TCPC_CC_STATUS_TOGGLING) {
 			rt1711h_write8(chip, TCPC_ALERT, TCPC_ALERT_CC_STATUS);
-		else
+		} else {
 			rt1711h_init_cc_params(chip, status);
+			rt1711h_restart_drp_toggling(chip, status);
+		}
 	}
 
 out:
